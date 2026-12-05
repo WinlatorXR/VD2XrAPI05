@@ -1,4 +1,4 @@
-﻿# VD2XrAPI05 â€” Virtual Desktop (VDXR) to XrAPI 0.5 relay
+﻿# VD2XrAPI05 AKA: Virtual Desktop (VDXR) to XrAPI 0.5 relay
 
 A small Windows console relay that reads headset and controller tracking from
 Virtual Desktop's **VDXR** OpenXR runtime on the PC and sends it as **XrAPI
