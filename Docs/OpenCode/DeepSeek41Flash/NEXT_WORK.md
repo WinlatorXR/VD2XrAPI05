@@ -30,6 +30,22 @@ Use the checklist in `CURRENT_STATE.md` §7. Minimum session:
 9. 10–15 min soak: menu open/close, two VR toggles; watch memory, pps,
    `watchdog:` lines, and `present: desktop capture failed` (see §3).
 
+## 1a. Resolved 2026-12-29 — `-analysisMode` agent tooling
+
+- Behind `-analysisMode [1|0]` (default **off**, no temp folder/polling/writes):
+  `%TEMP%\VD2XrAPI05_<pid>\` with queued/named frame requests
+  (`frames`, `interval_ms`, `delay_ms`, `duration_ms`/`fps`, `name`,
+  `source=main|panel|menu`, `timeout_ms`), atomic PNGs, atomic `manifest.json`,
+  once-a-second atomic `status.json`, append-only `events.jsonl`, stale
+  dead-PID folder cleanup, and automatic `stall_NN.png`+`.json` capture-stall
+  evidence.
+- Request parsing covered by `-selftest`; `test/test_analysis_mode.ps1` passes
+  under `-no-xr` (default-off, JSON validity, 7278/7728 events, stale cleanup).
+  Built exe `D1A71C36...`; commit `2595066`.
+- **Still [owner]/[unverified]:** live presented-session frame capture and
+  manifest frame metadata, `source=panel`/`menu`, timeout while inactive, stall
+  evidence. See checklist item 12 in `CURRENT_STATE.md`.
+
 ## 2. PARKED — haptics mapping
 
 Relay maps 7278 value → milliseconds at amplitude 1 / 150 Hz (owner-verified

@@ -1,6 +1,6 @@
 # CODE_MAP — where everything lives
 
-**Anchors re-grepped 2026-12-29** against `src/main.cpp` (9,016 lines). Function
+**Anchors re-grepped 2026-12-29** against `src/main.cpp` (9,316 lines). Function
 names are the stable reference. `Docs/OpenCode/TinselAlpha/` is archival; this
 map is current.
 
@@ -8,7 +8,8 @@ map is current.
 
 | File | Lines | Role |
 |---|---:|---|
-| `src/main.cpp` | 9,016 | OpenXR session, D3D11 presentation, WGC capture, SBS/AER presentation, input routing, menu/tray, layout, logging, CLI, self-test |
+| `src/main.cpp` | 9,316 | OpenXR session, D3D11 presentation, WGC capture, SBS/AER presentation, input routing, menu/tray, layout, logging, CLI, self-test, `-analysisMode` tooling |
+| `test/test_analysis_mode.ps1` |  | `-no-xr` smoke test for `-analysisMode` files/events/cleanup |
 | `src/xrapi.h` / `.cpp` | 132 / 180 | `Packet`, axis/button indices, `XrVersion04` / `XrVersion05` encoder — exact wire format |
 | `src/udp.h` / `.cpp` | 61 / 151 | non-blocking Winsock send/receive (`SIO_UDP_CONNRESET` off) |
 | `src/input_forward.h` / `.cpp` | 39 / 270 | optional InputAPI `K`/`M` → `SendInput`, US layout, 50 ms hold |

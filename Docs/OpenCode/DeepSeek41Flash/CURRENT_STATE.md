@@ -1,7 +1,7 @@
 # CURRENT_STATE — what VD2XrAPI05 is and does now
 
 **As read from the source and verified on 2026-12-29.** `src/main.cpp` is
-9,016 lines. Paths/anchors in `CODE_MAP.md` are current; the TinselAlpha folder
+9,316 lines. Paths/anchors in `CODE_MAP.md` are current; the TinselAlpha folder
 is archival only. Where any README disagrees, `src/` wins and `DOC_DRIFT.md`
 records it.
 
@@ -11,8 +11,8 @@ records it.
   OpenXR session on **Virtual Desktop's VDXR** runtime and emits **XrAPI 0.4 /
   0.5** UDP to a mod running as a normal desktop window.
 - **Standalone repo:** extracted from `AOEII-WXR/tools/VD2XrAPI05`; no AOE2
-  paths remain. Current HEAD is the merge `a61b229` from 2026-12-05 ("First
-  public build" + `general_wxr` doc update + README edits).
+  paths remain. Current HEAD is `2595066` (2026-12-29, `-analysisMode` tooling
+  expansion), on top of the 2026-12-05 `a61b229` baseline.
 - **Not a runtime replacement or simulator:** no Android, container, X server,
   graphics translation, DRM path or drawn sync pixel. It replaces the source of
   the XrAPI packet while carrying the owner's real head and hands through VDXR.
@@ -25,13 +25,15 @@ records it.
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-On 2026-12-29 after the `-no-pointer`/help edits and the WGC startup
-timeout/message-pump hardening in `src/capture.cpp`:
+On 2026-12-29 after the `-analysisMode` tooling expansion (manifest/queue,
+`status.json`, `events.jsonl`, stall evidence, request timeouts):
 
 - **0 warnings, 0 errors**, `/W4`, `/std:c++17`, `/MT`, `/O2`, `/GL`,
   `/permissive-`, `/utf-8`.
 - Output `bin\x64\Release\VD2XrAPI05.exe` + `openxr_loader.dll`.
-- Copied both to `Release/`; exe SHA-256 matches:
+- Copied exe to `Release/`; SHA-256 matches:
+  `D1A71C36334E114B27190D78BAF56A5442A2CFCC54D91A521EE6A91BC0B8F87E`.
+- Earlier 2026-12-29 build (`-no-pointer` + WGC timeout) was
   `55D56EAE8075FB27F06DFD5E769A8E7D279D8BE7E2DDB534C832D947E51CF33F`.
 
 ### Encoder self-test [build]
@@ -42,7 +44,10 @@ timeout/message-pump hardening in `src/capture.cpp`:
 
 Result 2026-12-29: **PASS**. V0.4 = 32 tokens, V0.5 = 41 tokens, order PASS,
 precision PASS (pose=3, stick=1, ipd=4, fov=2, sync=0), legacy tail PASS,
-input parsing PASS.
+input parsing PASS, frame request parsing PASS. `test/test_analysis_mode.ps1`
+also passes under `-no-xr`: default-off creates no folder, status/manifest/
+events parse, 7278 mode + InputAPI events appear, stale dead-PID folders are
+cleaned.
 
 ### Run [verified]
 
@@ -258,6 +263,18 @@ BuildFrameData -> BuildPacket -> XrVersion04/05::Encode -> UdpSender -> 127.0.0.
   reboot Windows or force-restart `CaptureService_*` to clear the system state.
 - **`-dump-frame PATH`:** writes first composited cursor-bearing main-layer
   frame as 32-bit BMP.
+- **`-analysisMode [1|0]` (default off):** creates
+  `%TEMP%\VD2XrAPI05_<pid>\` with `request.txt` (queued frame requests:
+  `frames`/`count`, `interval_ms`, `delay_ms`, `duration_ms`+`fps`,
+  `name`, `source=main|panel|menu`, `timeout_ms`), atomic PNGs
+  `<name>_r<id>_<nnn>.png`, atomic `manifest.json`, once-a-second
+  `status.json` (relay, HMD look, modes, capture, frame queue, hands),
+  `events.jsonl` (requests, buttons, InputAPI, mode/VR changes, capture/panel
+  events, stalls), and stall evidence `stall_NN.png` + `.json` after 3 s WGC
+  stall. Requests time out rather than wedging the queue; stale dead-PID
+  folders are cleaned on start. Full details in root `README.md` 5.4 and
+  `Docs/general_wxr/VD2XRAPI05.md`. Frame-capture live path is **[owner]/
+  [unverified]** until a presented VR session tests it.
 
 ## 5. Verified defaults (source truth)
 
@@ -304,6 +321,7 @@ flags `-screen-*`/`-panel-*` only override the built-in rig when passed.
 | `-outlines` | off | `-no-outlines` explicit off |
 | `-hand-flip-z` | **on** | `-no-hand-flip-z` disables |
 | `-no-pointer` | off | block controller PC pointer/click/wheel only on XrAPI game projection; relay menu/panel/desktop/tray stay interactive; logs game-only |
+| `-analysisMode` | off | opt-in agent tooling (`%TEMP%\VD2XrAPI05_<pid>` frame requests/manifest/status/events/stall evidence) |
 | `-low-cpu` | off | sleeps `xrWaitFrame` spin |
 | `-flags-before-suffix` | off | runtime order is suffix then flags |
 | `-no-xr` | off | receive-only diagnostic; still opens 7278/7728 |
@@ -349,6 +367,11 @@ saved prefs; explicit `-game-scale`/`-game-distance` win over the file.
 10. Haptics: owner-confirmed; recheck only if mapping changed.
 11. 10–15 min soak with menu open/close and two VR toggles; watch memory, pps,
     watchdog, and capture-failure log lines.
+12. **`-analysisMode 1` live check (PCVR):** drop a `request.txt` with
+    `frames=1` and confirm PNG + manifest frame metadata; test `source=panel`
+    with a panel open and timeout when closed; check `status.json` moves with
+    HMD/hands and `events.jsonl` records a button press. Off by default leaves
+    no temp folder.
 
 ## 8. Why it can lower the PC hardware floor
 
