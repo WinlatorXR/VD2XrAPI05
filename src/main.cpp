@@ -897,6 +897,19 @@ GrabSurface g_cursorSurface = GrabSurface::None;
 
 std::string g_dumpFramePath;  // -dump-frame: write one composited frame as BMP
 bool g_dumpedFrame = false;
+
+// On-demand frame capture for AI/agent review. A tiny per-process folder in
+// %TEMP% holds request.txt while requests are accepted and the dumped BMPs;
+// removed on clean shutdown.
+std::string g_frameDir;
+std::string g_frameRequestPath;
+int g_frameReqId = 0;
+int g_frameReqRemaining = 0;
+int g_frameReqIndex = 0;
+int g_frameReqIntervalMs = 0;
+uint64_t g_frameReqNextMs = 0;
+uint64_t g_lastMainCaptureFrameMs = 0;
+bool g_mainCaptureStalled = false;
 ComPtr<ID3D11BlendState> g_bakeBlend;
 GrabSurface g_leftGrab = GrabSurface::None;
 GrabSurface g_rightGrab = GrabSurface::None;
@@ -2443,9 +2456,116 @@ bool WriteBmp32(const char* path, const uint8_t* pixels, int width, int height,
   return true;
 }
 
+uint32_t PngCrc32(uint32_t crc, const uint8_t* data, size_t len) {
+  static uint32_t table[256];
+  static bool ready = false;
+  if (!ready) {
+    ready = true;
+    for (uint32_t n = 0; n < 256; ++n) {
+      uint32_t c = n;
+      for (int k = 0; k < 8; ++k)
+        c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+      table[n] = c;
+    }
+  }
+  for (size_t i = 0; i < len; ++i)
+    crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+  return crc;
+}
+
+uint32_t PngAdler32(const uint8_t* data, size_t len) {
+  uint32_t a = 1, b = 0;
+  for (size_t i = 0; i < len; ++i) {
+    a = (a + data[i]) % 65521u;
+    if (++b == 4096) {
+      b = 0;
+      a %= 65521u;
+    }
+  }
+  return (b << 16) | a;
+}
+
+// RGBA PNG with stored (uncompressed) deflate blocks: no zlib dependency, and
+// the agent Read tool displays PNG directly (BMP is not readable there).
+bool WritePng32(const char* path, const uint8_t* pixels, int width, int height,
+                int pitch) {
+  if (width <= 0 || height <= 0) return false;
+  std::vector<uint8_t> raw;
+  raw.reserve(static_cast<size_t>(height) * (1 + width * 4));
+  for (int y = 0; y < height; ++y) {
+    raw.push_back(0);  // filter type None
+    const uint8_t* row = pixels + static_cast<size_t>(y) * pitch;
+    for (int x = 0; x < width; ++x) {
+      raw.push_back(row[x * 4 + 2]);  // R (source is BGRA)
+      raw.push_back(row[x * 4 + 1]);  // G
+      raw.push_back(row[x * 4 + 0]);  // B
+      raw.push_back(row[x * 4 + 3]);  // A
+    }
+  }
+  std::vector<uint8_t> z;
+  z.reserve(raw.size() + 16 + raw.size() / 65535 * 5);
+  z.push_back(0x78);
+  z.push_back(0x01);
+  size_t pos = 0;
+  do {
+    const size_t n = std::min<size_t>(65535, raw.size() - pos);
+    const bool final = (pos + n == raw.size());
+    z.push_back(final ? 1 : 0);
+    z.push_back(static_cast<uint8_t>(n & 0xFF));
+    z.push_back(static_cast<uint8_t>((n >> 8) & 0xFF));
+    const uint16_t nlen = static_cast<uint16_t>(~n);
+    z.push_back(static_cast<uint8_t>(nlen & 0xFF));
+    z.push_back(static_cast<uint8_t>((nlen >> 8) & 0xFF));
+    z.insert(z.end(), raw.begin() + pos, raw.begin() + pos + n);
+    pos += n;
+  } while (pos < raw.size());
+  const uint32_t ad = PngAdler32(raw.data(), raw.size());
+  z.push_back(static_cast<uint8_t>(ad >> 24));
+  z.push_back(static_cast<uint8_t>(ad >> 16));
+  z.push_back(static_cast<uint8_t>(ad >> 8));
+  z.push_back(static_cast<uint8_t>(ad));
+
+  FILE* file = nullptr;
+  if (fopen_s(&file, path, "wb") != 0 || !file) return false;
+  static const uint8_t sig[8] = {0x89, 0x50, 0x4E, 0x47,
+                                 0x0D, 0x0A, 0x1A, 0x0A};
+  fwrite(sig, 1, sizeof(sig), file);
+  auto be32 = [](uint8_t* p, uint32_t v) {
+    p[0] = static_cast<uint8_t>(v >> 24);
+    p[1] = static_cast<uint8_t>(v >> 16);
+    p[2] = static_cast<uint8_t>(v >> 8);
+    p[3] = static_cast<uint8_t>(v);
+  };
+  auto chunk = [&](const char type[4], const uint8_t* data, size_t len) {
+    uint8_t b[4];
+    be32(b, static_cast<uint32_t>(len));
+    fwrite(b, 1, 4, file);
+    fwrite(type, 1, 4, file);
+    if (len) fwrite(data, 1, len, file);
+    uint32_t crc = PngCrc32(0xFFFFFFFFu, (const uint8_t*)type, 4);
+    if (len) crc = PngCrc32(crc, data, len);
+    be32(b, crc ^ 0xFFFFFFFFu);
+    fwrite(b, 1, 4, file);
+  };
+  uint8_t ihdr[13] = {};
+  be32(ihdr, static_cast<uint32_t>(width));
+  be32(ihdr + 4, static_cast<uint32_t>(height));
+  ihdr[8] = 8;   // bit depth
+  ihdr[9] = 6;   // RGBA
+  ihdr[10] = 0;  // deflate
+  ihdr[11] = 0;  // adaptive filtering
+  ihdr[12] = 0;  // no interlace
+  chunk("IHDR", ihdr, sizeof(ihdr));
+  chunk("IDAT", z.data(), z.size());
+  chunk("IEND", nullptr, 0);
+  fclose(file);
+  return true;
+}
+
 // Diagnostic: write the composited image, cursor included, so the placement can
 // be measured instead of described.
-bool DumpLayerImage(PresentLayer& layer, uint32_t imageIndex, const char* path) {
+bool DumpLayerImage(PresentLayer& layer, uint32_t imageIndex, const char* path,
+                    bool png = false) {
   if (!g_xr.d3dDevice || !g_xr.d3dContext) return false;
   if (imageIndex >= layer.images.size()) return false;
   ID3D11Texture2D* source = layer.images[imageIndex].texture;
@@ -2475,12 +2595,115 @@ bool DumpLayerImage(PresentLayer& layer, uint32_t imageIndex, const char* path) 
     return false;
   }
   const bool ok =
-      WriteBmp32(path, static_cast<const uint8_t*>(mapped.pData),
-                 static_cast<int>(desc.Width), static_cast<int>(desc.Height),
-                 static_cast<int>(mapped.RowPitch));
+      png ? WritePng32(path, static_cast<const uint8_t*>(mapped.pData),
+                       static_cast<int>(desc.Width),
+                       static_cast<int>(desc.Height),
+                       static_cast<int>(mapped.RowPitch))
+          : WriteBmp32(path, static_cast<const uint8_t*>(mapped.pData),
+                       static_cast<int>(desc.Width),
+                       static_cast<int>(desc.Height),
+                       static_cast<int>(mapped.RowPitch));
   g_xr.d3dContext->Unmap(staging.Get(), 0);
   if (ok) Log("dump: wrote %s (%ux%u)", path, desc.Width, desc.Height);
   return ok;
+}
+
+void InitFrameRequests() {
+  char temp[MAX_PATH] = {0};
+  const DWORD n = GetTempPathA(MAX_PATH, temp);
+  std::string base;
+  if (n > 0 && n < MAX_PATH) base.assign(temp, n);
+  if (base.empty()) base = ".";
+  if (base.back() != '\\' && base.back() != '/') base += '\\';
+  g_frameDir = base + "VD2XrAPI05_" + std::to_string(GetCurrentProcessId());
+  CreateDirectoryA(g_frameDir.c_str(), nullptr);
+  g_frameRequestPath = g_frameDir + "\\request.txt";
+  Log("frames: write %s (frames=N interval_ms=M delay_ms=D) to dump PNGs to "
+      "%s; the folder is removed on exit",
+      g_frameRequestPath.c_str(), g_frameDir.c_str());
+}
+
+// Poll a request file in the frame folder. The file is removed once read, and
+// the requested number of main-layer frames is written as frame_<req>_<n>.bmp.
+void PollFrameRequest() {
+  static uint64_t lastPoll = 0;
+  const uint64_t now = GetTickCount64();
+  if (now - lastPoll < 100) return;
+  lastPoll = now;
+  if (g_frameRequestPath.empty()) return;
+  WIN32_FILE_ATTRIBUTE_DATA fad = {};
+  if (!GetFileAttributesExA(g_frameRequestPath.c_str(), GetFileExInfoStandard,
+                            &fad)) {
+    return;
+  }
+  FILE* file = nullptr;
+  if (fopen_s(&file, g_frameRequestPath.c_str(), "rb") != 0 || !file) return;
+  char buf[2048] = {0};
+  const size_t got = fread(buf, 1, sizeof(buf) - 1, file);
+  fclose(file);
+  if (got == 0) return;  // still being written; try again next poll
+  buf[got] = 0;
+  int frames = 1;
+  int intervalMs = 0;
+  int delayMs = 0;
+  char* ctx = nullptr;
+  for (char* line = strtok_s(buf, "\r\n", &ctx); line;
+       line = strtok_s(nullptr, "\r\n", &ctx)) {
+    while (*line == ' ' || *line == '\t') ++line;
+    char* eq = strchr(line, '=');
+    if (!eq) continue;
+    *eq = 0;
+    char* key = line;
+    char* val = eq + 1;
+    char* ke = key + strlen(key);
+    while (ke > key && (ke[-1] == ' ' || ke[-1] == '\t')) *--ke = 0;
+    while (*val == ' ' || *val == '\t') ++val;
+    const int v = atoi(val);
+    if (EqualsCI(key, "frames") || EqualsCI(key, "count")) frames = v;
+    else if (EqualsCI(key, "interval_ms") ||
+             EqualsCI(key, "interval")) intervalMs = v;
+    else if (EqualsCI(key, "delay_ms") || EqualsCI(key, "delay")) delayMs = v;
+  }
+  DeleteFileA(g_frameRequestPath.c_str());
+  if (g_frameReqRemaining > 0) {
+    Log("frames: request %d cancelled by new request (%d frame(s) left)",
+        g_frameReqId, g_frameReqRemaining);
+  }
+  frames = std::clamp(frames, 1, 1000);
+  intervalMs = std::clamp(intervalMs, 0, 60000);
+  delayMs = std::clamp(delayMs, 0, 60000);
+  g_frameReqId++;
+  g_frameReqIndex = 0;
+  g_frameReqRemaining = frames;
+  g_frameReqIntervalMs = intervalMs;
+  g_frameReqNextMs = now + static_cast<uint64_t>(delayMs);
+  Log("frames: request %d -> %d frame(s), interval=%d ms, delay=%d ms -> %s",
+      g_frameReqId, frames, intervalMs, delayMs, g_frameDir.c_str());
+}
+
+void CleanupFrameRequests() {
+  if (g_frameDir.empty()) return;
+  WIN32_FIND_DATAA fd = {};
+  const std::string pattern = g_frameDir + "\\*";
+  HANDLE h = FindFirstFileA(pattern.c_str(), &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        const std::string p = g_frameDir + "\\" + fd.cFileName;
+        DeleteFileA(p.c_str());
+      }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+  }
+  if (RemoveDirectoryA(g_frameDir.c_str())) {
+    Log("frames: removed %s", g_frameDir.c_str());
+  } else if (!g_frameDir.empty()) {
+    Log("frames: could not remove %s (err %lu)", g_frameDir.c_str(),
+        GetLastError());
+  }
+  g_frameDir.clear();
+  g_frameRequestPath.clear();
+  g_frameReqRemaining = 0;
 }
 
 bool AcquireBlitRelease(PresentLayer& layer, GrabSurface cursorSurface =
@@ -2530,6 +2753,32 @@ bool AcquireBlitRelease(PresentLayer& layer, GrabSurface cursorSurface =
   // cursor is on it, so the relay's own image can be compared with a screen grab.
   if (!g_dumpedFrame && !g_dumpFramePath.empty() && &layer == &g_mainLayer) {
     g_dumpedFrame = DumpLayerImage(layer, imageIndex, g_dumpFramePath.c_str());
+  }
+
+  // On-demand frame request: one or a series of main-layer frames.
+  if (g_frameReqRemaining > 0 && &layer == &g_mainLayer &&
+      GetTickCount64() >= g_frameReqNextMs && !g_frameDir.empty()) {
+    char path[MAX_PATH + 64];
+    _snprintf_s(path, sizeof(path), _TRUNCATE, "%s\\frame_%d_%03d.png",
+                g_frameDir.c_str(), g_frameReqId, g_frameReqIndex + 1);
+    if (DumpLayerImage(layer, imageIndex, path, true)) {
+      ++g_frameReqIndex;
+      --g_frameReqRemaining;
+      g_frameReqNextMs =
+          GetTickCount64() + static_cast<uint64_t>(g_frameReqIntervalMs);
+      if (g_frameReqRemaining == 0) {
+        Log("frames: request %d complete (%d frame(s) in %s)", g_frameReqId,
+            g_frameReqIndex, g_frameDir.c_str());
+      }
+    } else {
+      static uint64_t lastFailLog = 0;
+      const uint64_t now = GetTickCount64();
+      if (now - lastFailLog > 1000) {
+        lastFailLog = now;
+        Log("frames: request %d dump failed (keeping request)", g_frameReqId);
+      }
+      g_frameReqNextMs = now + 100;
+    }
   }
 
   XrSwapchainImageReleaseInfo release = {
@@ -3593,6 +3842,30 @@ void PollPresentationCaptures() {
   if (g_mainLayer.capture.active) {
     if (!wxr::PollCapture(g_mainLayer.capture, g_xr.d3dContext.Get(), error)) {
       RateLimitedLog("present: main capture: %s", error.c_str());
+    }
+    // A frozen image means either the game stopped or WGC stopped delivering.
+    // Record the difference in the log instead of guessing.
+    const uint64_t nowMs = GetTickCount64();
+    if (g_mainLayer.capture.newFrame) {
+      if (g_mainCaptureStalled && g_lastMainCaptureFrameMs != 0) {
+        Log("present: main capture resumed after %.1f s without a new frame",
+            (nowMs - g_lastMainCaptureFrameMs) / 1000.0);
+      }
+      g_mainCaptureStalled = false;
+      g_lastMainCaptureFrameMs = nowMs;
+    } else if (g_mainLayer.capture.hasFrame &&
+               g_lastMainCaptureFrameMs != 0 &&
+               nowMs - g_lastMainCaptureFrameMs > 3000) {
+      static uint64_t lastStallLog = 0;
+      if (!g_mainCaptureStalled || nowMs - lastStallLog > 5000) {
+        Log("present: main capture stalled - no new WGC frame for %.1f s "
+            "(capture %ux%u active=%d)",
+            (nowMs - g_lastMainCaptureFrameMs) / 1000.0,
+            g_mainLayer.capture.width, g_mainLayer.capture.height,
+            g_mainLayer.capture.active ? 1 : 0);
+        lastStallLog = nowMs;
+        g_mainCaptureStalled = true;
+      }
     }
     UpdateStereoFromCapture();
   } else {
@@ -6230,15 +6503,38 @@ void PrintStatsIfDue() {
   const char* hmdSuffix =
       g_statusHmdValid ? "" : (g_lastHmd.valid ? " (last)" : " (none)");
 
+  // Head orientation as pitch / yaw / roll in degrees, so "looking forward at
+  // default height" is visible in the log alongside the head position.
+  float lookPitch = 0.0f, lookYaw = 0.0f, lookRoll = 0.0f;
+  if (g_lastHmd.valid) {
+    const XrQuaternionf q = g_lastHmd.pose.orientation;
+    const XrVector3f f = QuatRotate(q, {0.0f, 0.0f, -1.0f});
+    const XrVector3f r = QuatRotate(q, {1.0f, 0.0f, 0.0f});
+    lookPitch = std::asin(std::clamp(f.y, -1.0f, 1.0f)) * 57.29578f;
+    lookYaw = std::atan2(f.x, -f.z) * 57.29578f;
+    XrVector3f r0 = {-f.z, 0.0f, f.x};  // fwd x world up = right
+    const float rl = std::sqrt(r0.x * r0.x + r0.z * r0.z);
+    if (rl > 1e-4f) {
+      r0.x /= rl;
+      r0.z /= rl;
+      const XrVector3f u0 = {-r0.z * f.y, r0.z * f.x - r0.x * f.z,
+                             r0.x * f.y};  // r0 x f
+      lookRoll = std::atan2(r.x * u0.x + r.y * u0.y + r.z * u0.z,
+                            r.x * r0.x + r.z * r0.z) *
+                 57.29578f;
+    }
+  }
+
   if (g_version && g_version->HasInputApi()) {
-    Log("%u pps | hmd=(%.3f, %.3f, %.3f)%s | last=%s | %s | lastInput=%s | state=%s send=%s",
+    Log("%u pps | hmd=(%.3f, %.3f, %.3f)%s look=(p%+.0f y%+.0f r%+.0f) | last=%s | %s | lastInput=%s | state=%s send=%s",
         pps, g_statusHmd.x, g_statusHmd.y, g_statusHmd.z, hmdSuffix,
-        g_lastButton.c_str(), modes, input.c_str(), stateText,
-        g_sending ? "on" : "off");
+        lookPitch, lookYaw, lookRoll, g_lastButton.c_str(), modes,
+        input.c_str(), stateText, g_sending ? "on" : "off");
   } else {
-    Log("%u pps | hmd=(%.3f, %.3f, %.3f)%s | last=%s | %s | state=%s send=%s",
+    Log("%u pps | hmd=(%.3f, %.3f, %.3f)%s look=(p%+.0f y%+.0f r%+.0f) | last=%s | %s | state=%s send=%s",
         pps, g_statusHmd.x, g_statusHmd.y, g_statusHmd.z, hmdSuffix,
-        g_lastButton.c_str(), modes, stateText, g_sending ? "on" : "off");
+        lookPitch, lookYaw, lookRoll, g_lastButton.c_str(), modes, stateText,
+        g_sending ? "on" : "off");
   }
 }
 
@@ -6571,6 +6867,7 @@ void Shutdown() {
   wxr::StopCapture(g_panelLayer.capture);
   UnregisterHotKey(nullptr, kFocusHotkeyId);
   wxr::CaptureModuleShutdown();
+  CleanupFrameRequests();
 
   g_receivers.clear();
   g_sender.Close();
@@ -6799,6 +7096,7 @@ void MainLoop() {
     }
 
     if (g_cfg.present) {
+      PollFrameRequest();
       // Capture polling (and any swapchain rebuild it triggers) runs before the
       // frame begins: touching swapchains between xrBeginFrame and xrEndFrame
       // can wedge the compositor.
@@ -8959,6 +9257,7 @@ int main(int argc, char** argv) {
   // display tick and the loop drops to half rate.
   if (g_cfg.lowCpu) timeBeginPeriod(1);
 
+  InitFrameRequests();
   PrintConfig();
 
   if (!wxr::UdpGlobalInit()) {
