@@ -811,7 +811,7 @@ That is a Windows limitation, not an XrAPI one.
 
 Expected: 0.4 = 32 tokens, 0.5 = 41 tokens, `order PASS`, `precision PASS`,
 `legacy tail: ... PASS`, `input parsing: PASS`, `frame request parsing: PASS`,
-`selftest: PASS`. The self-test also checks that the default 0.5 suffix is
+`png checksums: ... PASS`, `selftest: PASS`. The self-test also checks that the default 0.5 suffix is
 before the flag token, that `-flags-before-suffix` produces the opposite order,
 and that `HMD_SYNC` has no decimal point.
 

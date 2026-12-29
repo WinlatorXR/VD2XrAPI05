@@ -2517,13 +2517,19 @@ uint32_t PngCrc32(uint32_t crc, const uint8_t* data, size_t len) {
 }
 
 uint32_t PngAdler32(const uint8_t* data, size_t len) {
+  // Standard Adler-32 (RFC 1950): a = 1 + sum(bytes), b = sum(a_i), mod 65521.
+  // Reduce in 4096-byte batches so the inner loop needs no modulo.
   uint32_t a = 1, b = 0;
-  for (size_t i = 0; i < len; ++i) {
-    a = (a + data[i]) % 65521u;
-    if (++b == 4096) {
-      b = 0;
-      a %= 65521u;
+  size_t pos = 0;
+  while (pos < len) {
+    const size_t chunk = std::min<size_t>(4096, len - pos);
+    for (size_t i = 0; i < chunk; ++i) {
+      a += data[pos + i];
+      b += a;
     }
+    a %= 65521u;
+    b %= 65521u;
+    pos += chunk;
   }
   return (b << 16) | a;
 }
@@ -8692,8 +8698,22 @@ int RunSelfTest() {
   std::printf("frame request parsing: %s\n",
               reqOk ? "PASS" : "FAIL");
 
+  // PNG container checksums: RFC 1950 Adler-32("Wikipedia") = 0x11E60398 and
+  // CRC-32("123456789") = 0xCBF43926. A wrong checksum makes every dumped
+  // frame unreadable in image viewers while still looking like a PNG.
+  const char adlerText[] = "Wikipedia";
+  const char crcText[] = "123456789";
+  const uint32_t adler =
+      PngAdler32(reinterpret_cast<const uint8_t*>(adlerText), 9);
+  const uint32_t crc =
+      PngCrc32(0xFFFFFFFFu, reinterpret_cast<const uint8_t*>(crcText), 9) ^
+      0xFFFFFFFFu;
+  const bool pngOk = adler == 0x11E60398u && crc == 0xCBF43926u;
+  std::printf("png checksums: adler=0x%08X crc=0x%08X (%s)\n", adler, crc,
+              pngOk ? "PASS" : "FAIL");
+
   const bool ok = tokens4 == 32 && tokens5 == 41 && parseOk && orderOk &&
-                  precisionOk && legacyOk && reqOk &&
+                  precisionOk && legacyOk && reqOk && pngOk &&
                   wxr::FormatFloat(-0.0f) == "0.000" &&
                   wxr::FormatFloat(std::nanf("")) == "0.000" &&
                   wxr::FormatFloatPrecision(-0.0f, 1) == "0.0";
