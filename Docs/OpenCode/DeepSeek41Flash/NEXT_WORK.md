@@ -41,7 +41,7 @@ Use the checklist in `CURRENT_STATE.md` §7. Minimum session:
   evidence.
 - Request parsing covered by `-selftest`; `test/test_analysis_mode.ps1` passes
   under `-no-xr` (default-off, JSON validity, 7278/7728 events, stale cleanup).
-  Built exe `D1A71C36...`; commit `2595066`.
+  Built exe `53C27283...`; HEAD `6c8b102` (includes PNG Adler-32 fix).
 - **Still [owner]/[unverified]:** live presented-session frame capture and
   manifest frame metadata, `source=panel`/`menu`, timeout while inactive, stall
   evidence. See checklist item 12 in `CURRENT_STATE.md`.

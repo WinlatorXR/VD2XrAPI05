@@ -11,8 +11,8 @@ records it.
   OpenXR session on **Virtual Desktop's VDXR** runtime and emits **XrAPI 0.4 /
   0.5** UDP to a mod running as a normal desktop window.
 - **Standalone repo:** extracted from `AOEII-WXR/tools/VD2XrAPI05`; no AOE2
-  paths remain. Current HEAD is `2595066` (2026-12-29, `-analysisMode` tooling
-  expansion), on top of the 2026-12-05 `a61b229` baseline.
+  paths remain. Current HEAD is `6c8b102` (2026-12-29, `-analysisMode` tooling
+  expansion + PNG Adler-32 fix), on top of the 2026-12-05 `a61b229` baseline.
 - **Not a runtime replacement or simulator:** no Android, container, X server,
   graphics translation, DRM path or drawn sync pixel. It replaces the source of
   the XrAPI packet while carrying the owner's real head and hands through VDXR.
@@ -32,9 +32,9 @@ On 2026-12-29 after the `-analysisMode` tooling expansion (manifest/queue,
   `/permissive-`, `/utf-8`.
 - Output `bin\x64\Release\VD2XrAPI05.exe` + `openxr_loader.dll`.
 - Copied exe to `Release/`; SHA-256 matches:
-  `D1A71C36334E114B27190D78BAF56A5442A2CFCC54D91A521EE6A91BC0B8F87E`.
-- Earlier 2026-12-29 build (`-no-pointer` + WGC timeout) was
-  `55D56EAE8075FB27F06DFD5E769A8E7D279D8BE7E2DDB534C832D947E51CF33F`.
+  `53C2728318A7ECAD986BBB10B6C3908A6A86CBD578C7F2C1809AC7E0F827E82C`.
+- Earlier 2026-12-29 builds: `D1A71C36...` (analysis tooling) and
+  `55D56EAE...` (`-no-pointer` + WGC timeout).
 
 ### Encoder self-test [build]
 
@@ -44,7 +44,9 @@ On 2026-12-29 after the `-analysisMode` tooling expansion (manifest/queue,
 
 Result 2026-12-29: **PASS**. V0.4 = 32 tokens, V0.5 = 41 tokens, order PASS,
 precision PASS (pose=3, stick=1, ipd=4, fov=2, sync=0), legacy tail PASS,
-input parsing PASS, frame request parsing PASS. `test/test_analysis_mode.ps1`
+input parsing PASS, frame request parsing PASS, png checksums PASS
+(Adler-32("Wikipedia")=0x11E60398, CRC-32("123456789")=0xCBF43926).
+`test/test_analysis_mode.ps1`
 also passes under `-no-xr`: default-off creates no folder, status/manifest/
 events parse, 7278 mode + InputAPI events appear, stale dead-PID folders are
 cleaned.
@@ -274,7 +276,8 @@ BuildFrameData -> BuildPacket -> XrVersion04/05::Encode -> UdpSender -> 127.0.0.
   stall. Requests time out rather than wedging the queue; stale dead-PID
   folders are cleaned on start. Full details in root `README.md` 5.4 and
   `Docs/general_wxr/VD2XRAPI05.md`. Frame-capture live path is **[owner]/
-  [unverified]** until a presented VR session tests it.
+  [unverified]** until a presented VR session tests it. PNG Adler-32 was fixed
+  from a broken byte-counter stub to RFC 1950 and self-tested.
 
 ## 5. Verified defaults (source truth)
 
