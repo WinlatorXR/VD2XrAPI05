@@ -33,32 +33,54 @@ archival folder. It is folded into this active set:
      when `g_cfg.noPointer` is true.
    - Those two functions are what turn controller rays into PC mouse movement,
      clicks (right-click = A/X) and scroll on the captured panel/desktop.
-   - Therefore, in flat mode, right-clicking the captured Windows notification
-     area/tray with a controller does nothing while `-no-pointer` is active.
-     The relay tray icon's own click callback and the menu window are fine:
+   - Therefore, in flat mode, that earlier global version blocked controller
+     right-click on the captured Windows notification area/tray (and panel).
+     The relay tray icon's own click callback and the menu window were fine:
      tested with `-no-xr` by sending `WM_APP+1 / WM_RBUTTONUP` to the tray HWND
      with and without `-no-pointer`; the menu window is created and visible.
+     The final scoping above removes that side effect: only game projections
+     are blocked, desktop/tray/panel/menu remain interactive.
    - The physical PC mouse still opens the tray menu; the relay menu also opens
      from the tray icon, `Ctrl+Alt+M/N`, or the L+R trigger + both stick-click
      chord. The Release log from 12:52:59 shows the launch used non-default
      flags (`-forward-input`, markers off, hotkeys off, game-window title); if
      `-no-pointer` was on the command line that explains the dead controller
      right-click. It is now printed in the config log so this is unambiguous.
-   - After ~4 minutes that same session logged `present: desktop capture
-     failed: CreateForMonitor (HRESULT 0x80080005)` and `startup failed`, so
-     the tray icon may also have disappeared because the process exited. Check
-     the log/relaunch; that capture failure is a separate WGC/desktop issue.
-3. Completed the `-no-pointer` flag rather than leaving it half-wired:
-   documented in `PrintUsage`, `README.md` and `general_wxr/VD2XRAPI05.md`;
-   logged as `controller pointer: DISABLED (-no-pointer; ...)`; guarded the
-   remaining controller mouse paths (`SendMouseButtonEx`,
-   `SendWheelFromStick`, menu-surface `SetCursorPos`) so it truly never moves
-   the PC mouse or clicks while still allowing the relay menu to be driven by
-   the tray/hotkey/chord and direct menu clicks.
+   - **Root cause of the dead tray icon found (2026-12-29 follow-up):** the
+     running instance's console showed startup blocked after `present: blit
+     pipeline ready` inside `SetupPresentation` / WGC `CreateForMonitor`. System
+     DCOM events logged `activation of CLSID
+     Windows.Graphics.Capture.Server.CapturableItem timed out waiting for the
+     service CaptureService_2917b794 to stop`. `Get-Service
+     CaptureService_2917b794` was **StopPending** (svchost PID 7540). That
+     blocks WGC item activation for ~4 minutes in DCOM, then returns
+     `0x80080005`, while the main thread cannot pump the tray window's messages
+     — so both physical-mouse and VD right-clicks on the relay icon do nothing
+     (Steam's icon works because its app pumps its own messages). Verified
+     physically: a clean `-no-xr` instance opens its menu on real right-click;
+     the stuck instance does not.
+     **Fix:** added an MTA worker + 8 s timeout + thread message pump around
+     WGC item creation in `src/capture.cpp` (`CreateItemWithTimeout`), so the
+     relay menu works during startup, a stuck CaptureService fails in 8 s with
+     a clear message, and subsequent attempts fail fast. **Environment still
+     needs clearing by the owner:** reboot Windows (or force-restart the stuck
+     `CaptureService_*`) before presentation capture will succeed.
+3. Scoped `-no-pointer` per owner instruction (2026-12-29): it is **off by
+   default** and only blocks controller mouse/click/scroll relayed into an
+   XrAPI game projection. `GamePointerBlocked()` returns true only when
+   `noPointer && g_gameMode` and either a non-monitor game window is captured
+   or the monitor was explicitly selected as the game projection
+   (`-game-monitor` / `-game-window monitor`). `UpdateSurface` turns off only
+   `pointerMode` for that plane; panel, menu, desktop capture, Windows tray/
+   notification UI and all VR UI routing stay live. Cross-checked: menu and
+   panel interaction are no longer early-returned. Log line is
+   `controller pointer: game-only (-no-pointer; ...)`.
+   Documented in `PrintUsage`, root `README.md`, `general_wxr/VD2XRAPI05.md`
+   and this active folder.
 4. Removed the dangling `-game-scale` help line left from the earlier edit.
 5. Rebuilt `Release|x64`: **0 warnings, 0 errors**; `-selftest`: **PASS**.
    Copied `VD2XrAPI05.exe` and `openxr_loader.dll` to `Release/`; SHA-256 of
-   the exe matches `bin/` (`EC3E6221…33767`).
+   the rebuilt exe matches `bin/` (`55D56EAE…1CF33F`).
 
 ## Files here
 

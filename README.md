@@ -231,7 +231,7 @@ window-picker prompt (`-picker` opts back into the startup prompt).
 | `-panel-side right\|left\|center` | `center` | Initial panel side when a `-panel-*` placement flag is used. |
 | `-focus-panel` | off | Bring the panel window forward at startup. |
 | `-no-markers` | off | Hide every sprite: controller markers, lasers, the drawn cursor, the grab spheres and the grab debug frame. |
-| `-no-pointer` | off | Presentation only: controller rays never move the PC mouse or click the captured desktop/panel, and no wheel is sent. The relay menu still opens from the tray icon, `Ctrl+Alt+M/N`, or the controller chord. Do not use this flag if you need controller right-click on the captured Windows taskbar/tray; the log line `controller pointer: DISABLED (-no-pointer...)` confirms it is active. |
+| `-no-pointer` | off | Only blocks controller mouse movement, clicks and scroll relayed into an **XrAPI game projection** (a captured game window, or a monitor explicitly chosen as game projection). The relay menu, editor panel, whole-desktop capture and Windows tray/notification UI keep working, in flat and VR modes. When a captured game window closes and the relay falls back to the monitor, that desktop fallback is interactive again unless `-game-monitor`/`-game-window monitor` was explicit. Log line `controller pointer: game-only (-no-pointer...)` confirms it is active. |
 | `-outlines` | off | Bake a 2 px white border into each captured panel image. |
 | `-no-outlines` | — | Explicit off, for scripts that share a command line. |
 | `-capture-gamma G` | `1.28` | Darken captures to offset the compositor's midtone lift (0.5-3.0). Sprites and the floor are unaffected. |

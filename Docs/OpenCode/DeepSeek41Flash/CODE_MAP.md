@@ -1,6 +1,6 @@
 # CODE_MAP — where everything lives
 
-**Anchors re-grepped 2026-12-29** against `src/main.cpp` (9,003 lines). Function
+**Anchors re-grepped 2026-12-29** against `src/main.cpp` (9,016 lines). Function
 names are the stable reference. `Docs/OpenCode/TinselAlpha/` is archival; this
 map is current.
 
@@ -8,11 +8,11 @@ map is current.
 
 | File | Lines | Role |
 |---|---:|---|
-| `src/main.cpp` | 9,003 | OpenXR session, D3D11 presentation, WGC capture, SBS/AER presentation, input routing, menu/tray, layout, logging, CLI, self-test |
+| `src/main.cpp` | 9,016 | OpenXR session, D3D11 presentation, WGC capture, SBS/AER presentation, input routing, menu/tray, layout, logging, CLI, self-test |
 | `src/xrapi.h` / `.cpp` | 132 / 180 | `Packet`, axis/button indices, `XrVersion04` / `XrVersion05` encoder — exact wire format |
 | `src/udp.h` / `.cpp` | 61 / 151 | non-blocking Winsock send/receive (`SIO_UDP_CONNRESET` off) |
 | `src/input_forward.h` / `.cpp` | 39 / 270 | optional InputAPI `K`/`M` → `SendInput`, US layout, 50 ms hold |
-| `src/capture.h` / `.cpp` | 99 / 551 | Windows Graphics Capture, window enumeration, single-pass multi-title lookup, monitor capture |
+| `src/capture.h` / `.cpp` | 99 / 672 | Windows Graphics Capture (MTA worker + 8 s item timeout + message pump), window enumeration, single-pass multi-title lookup, monitor capture |
 | `app.rc`, `assets/icon.ico` + `make_icon.ps1` | — | embedded PC-on-wheels icon (ids 1/32512/101 fallbacks) |
 | `build.ps1` / `fetch_openxr.ps1` / `run.cmd` | — | vswhere → pinned OpenXR Loader 1.1.65 → MSBuild Release/x64; own-console launcher with `-log` |
 | `test/sniff_xrapi.ps1`, `send_inputapi.ps1`, `send_state.ps1` | — | live packet sniffer; K/M quirk sender; 7278 sender |
@@ -26,7 +26,7 @@ map is current.
 | Line | Symbol | Why it matters |
 |---:|---|---|
 | 144 | `struct Config` / `g_cfg` | every default; keep `PrintUsage`/`ParseArgs`/`PrintConfig`/README in step |
-| 164 | `Config::noPointer` | `-no-pointer`: presentation only, suppress controller PC mouse/click/wheel |
+| 164 | `Config::noPointer` | `-no-pointer` (default off): suppress controller PC mouse/click/wheel only on XrAPI game projection |
 | 932–939 | `kDefaultPanelPose/Size`, `kDefaultPlanePose/Size` | 1.60×0.90 m rig at 2.2 m (±0.50 Y) |
 | 1078 | `StateName` | XR state status text |
 | 1281 | `DestroySessionResources` | session teardown (menu/cursor/grab-dot swapchain cleanup gap still open) |
@@ -45,33 +45,34 @@ map is current.
 | 3388 | `SaveCurrentLayoutToFile` | Save layout as default |
 | 3417 / 3473 / 3517 | `TryAttachGameWindow` / `TryFallbackToMonitor` / `TryReopenPanel` | capture attach, monitor fallback, 5 s panel reopen |
 | 3570 | `PollPresentationCaptures` | capture polling each frame |
-| 3603 / 3619 | `SendMouseButtonEx` / `SendWheelFromStick` | controller pointer → Windows input (both gated by `noPointer`) |
-| 3806 | `UpdateSurface` | pointer routing / click-drag / grips; most input bugs live here |
-| 4644 / 4666 | `UpdatePanelInteraction` / `UpdatePlanePointer` | early-return on `-no-pointer` |
-| 4695 | `EndFramePresent` | composition-layer assembly (order = draw order; layer budget!) |
-| 5389 | `BuildHand` | aim/grip, sticks, analog→buttons, deadzone, loss zeroing |
-| 5490 | `BuildFrameData` | `xrLocateViews`, HMD midpoint/IPD/FOV, STAGE altitude sampling |
-| 5609 | `BuildPacket` | recenter + hand-roll + normalise → `wxr::Packet` |
-| 5723 | `EndFrame` | end frame + presentation dispatch |
-| 5872 | `ApplyHaptic` | parked mapping; change only with hardware A/B |
-| 5925 | `ProcessStatePacket` | 7278 parse/log/haptics |
-| 6018 | `ProcessInputApi` | 7728 `K`/`M` + `FORCE_VDWXR_VR` |
-| 6318 | `InitOpenXR` | VDXR name gate, extensions, session creation |
-| 6563 | `MainLoop` | ordering: events → chords → capture poll → begin → poses → input → end frame → packet/send |
-| 6938 | `PrintUsage` | CLI text (keep in step with `ParseArgs`/README) |
-| 7022 | `ParseArgs` | flags |
-| 7278 | `PrintConfig` | startup diagnostics, including `controller pointer: DISABLED` |
-| 7336 | `RunSelfTest` | only automated test — extend with any wire change |
-| 7491 | `SelectGameWindow` | startup window choice; `-no-picker` default = desktop |
+| 3603 / 3618 | `SendMouseButtonEx` / `SendWheelFromStick` | controller pointer → Windows input (no global gate; surface routing decides) |
+| 3747 / 3761 | `HandEngaged` / `GamePointerBlocked` | `-no-pointer` game-projection-only predicate |
+| 3817 | `UpdateSurface` | pointer routing / click-drag / grips; most input bugs live here; `pointerMode` disabled only for blocked game plane |
+| 4659 / 4680 | `UpdatePanelInteraction` / `UpdatePlanePointer` | surface entry points; no longer early-return on `-no-pointer` |
+| 4708 | `EndFramePresent` | composition-layer assembly (order = draw order; layer budget!) |
+| 5402 | `BuildHand` | aim/grip, sticks, analog→buttons, deadzone, loss zeroing |
+| 5503 | `BuildFrameData` | `xrLocateViews`, HMD midpoint/IPD/FOV, STAGE altitude sampling |
+| 5622 | `BuildPacket` | recenter + hand-roll + normalise → `wxr::Packet` |
+| 5736 | `EndFrame` | end frame + presentation dispatch |
+| 5885 | `ApplyHaptic` | parked mapping; change only with hardware A/B |
+| 5938 | `ProcessStatePacket` | 7278 parse/log/haptics |
+| 6031 | `ProcessInputApi` | 7728 `K`/`M` + `FORCE_VDWXR_VR` |
+| 6331 | `InitOpenXR` | VDXR name gate, extensions, session creation |
+| 6576 | `MainLoop` | ordering: events → chords → capture poll → begin → poses → input → end frame → packet/send |
+| 6951 | `PrintUsage` | CLI text (keep in step with `ParseArgs`/README) |
+| 7035 | `ParseArgs` | flags |
+| 7291 | `PrintConfig` | startup diagnostics, including `controller pointer: game-only` |
+| 7349 | `RunSelfTest` | only automated test — extend with any wire change |
+| 7504 | `SelectGameWindow` | startup window choice; `-no-picker` default = desktop |
 | 7767–7841 | `ScaleToPos` / `PosToScale` / `DistanceToPos` / `MenuSliderClick` / `MenuSliderNudge` | menu sliders |
 | 7844–8150 | `WideOf` / `IsTaskbarProgram` / `PopulateChoices` / `RefreshMenuControls` / `ApplyMenuChanges` | menu list/state/apply |
-| 8325 | `CreateMenuWindow` | real always-on-top menu window (not modal) |
-| 8504 | `OpenMenuWindow` | shows menu window + starts PrintWindow menu quad |
-| 8568–8730 | `UpdateMenuGdi` / `StartMenuPanel` / `StopMenuPanel` | menu quad capture |
-| 8732 | `ShowNoDisplayTrayMenu` | data-only tray right-click close-or-dismiss popup |
-| 8752 | `TrayWndProc` | tray icon callback; right-click/double-click opens menu (or no-display popup) |
-| 8772 | `InitTrayIcon` | tray icon + `Ctrl+Alt+M/N/Ctrl+Shift+M` hotkey fallback |
-| 8862 | `main` | DPI, args, log, tray, layout, config, sockets, OpenXR, watchdog, loop |
+| 8338 | `CreateMenuWindow` | real always-on-top menu window (not modal) |
+| 8517 | `OpenMenuWindow` | shows menu window + starts PrintWindow menu quad |
+| 8588–8742 | `UpdateMenuGdi` / `StartMenuPanel` / `StopMenuPanel` | menu quad capture |
+| 8745 | `ShowNoDisplayTrayMenu` | data-only tray right-click close-or-dismiss popup |
+| 8765 | `TrayWndProc` | tray icon callback; right-click/double-click opens menu (or no-display popup) |
+| 8785 | `InitTrayIcon` | tray icon + `Ctrl+Alt+M/N/Ctrl+Shift+M` hotkey fallback |
+| 8875 | `main` | DPI, args, log, tray, layout, config, sockets, OpenXR, watchdog, loop |
 
 Encoder: `XrVersion04::Encode` / `XrVersion05::Encode` in `src/xrapi.cpp`.
 Do not "tidy" the format strings — mixed precision is the runtime's wire.
@@ -87,9 +88,10 @@ xrWaitFrame -> BuildFrameData (views, aim, grip, actions; STAGE alt 1/s)
 7728 -> queue -> ProcessInputApi -> K/M (forward if enabled) | FORCE_VDWXR_VR
 ```
 
-`-no-pointer` short-circuits `UpdatePanelInteraction` and `UpdatePlanePointer`,
-so the captured desktop/panel gets no controller mouse/click/scroll; menu laser
-interaction stays internal (direct control messages, no OS cursor warp).
+`-no-pointer` sets `GamePointerBlocked()` and only turns off `pointerMode` for the
+Plane surface when that plane is an XrAPI game projection (captured game window
+or explicit game-monitor). Desktop capture, panel, menu, grabs and XrAPI 6DOF
+tracking are untouched.
 
 ## Invariants (code-level)
 
@@ -114,7 +116,7 @@ interaction stays internal (direct control messages, no OS cursor warp).
 | Wire order/precision | `xrapi.cpp` + extend `RunSelfTest` |
 | 7278/haptics | `ProcessStatePacket`, `ApplyHaptic` (parked!) |
 | 7728 parsing/forwarding | `ProcessInputApi`, `input_forward.cpp` |
-| Click/grab routing | `UpdateSurface`, `EndFramePresent`; `-no-pointer` guards |
+| Click/grab routing | `UpdateSurface`, `EndFramePresent`; `GamePointerBlocked()` scopes `-no-pointer` |
 | Capture/fallback/panel | `TryAttachGameWindow`, `TryFallbackToMonitor`, `TryReopenPanel`, `FindPanelWindow`, `capture.cpp` |
 | Rig defaults / saved prefs | constants `:932–939`; `LayoutPresets` / `SaveLayout` / `LoadLayout` |
 | Menu UI | `CreateMenuWindow`, `RefreshMenuControls`, `ApplyMenuChanges` |

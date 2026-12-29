@@ -12,12 +12,14 @@ Use the checklist in `CURRENT_STATE.md` §7. Minimum session:
    display-only, coding panel still grabbable.
 3. Markers red-left/blue-right; trigger/A/B/X/Y/stick reach desktop, panel and
    menu; click vs drag vs double-click feel; grip gating.
-4. **Tray right-click / window-picker regression:** without `-no-pointer`,
-   controller right-click on the captured Windows notification area's relay
-   tray icon opens the relay menu window with `Show one window` list. (Or use
-   `Ctrl+Alt+M/N`, the in-headset L+R trigger + both stick-click chord, or the
-   physical mouse.) Confirm `-no-pointer` logs `controller pointer: DISABLED`
-   and suppresses only controller PC pointer/click/wheel.
+4. **`-no-pointer` scoped check:** launch with `-no-pointer`; log must say
+   `controller pointer: game-only (-no-pointer; game projection blocked, relay
+   UI/desktop/tray still interactive)`. In desktop capture, controller
+   right-click on the captured Windows notification-area relay tray icon must
+   still open the menu/window picker; in a captured game window, controller
+   pointer/click/scroll into the game plane is ignored while the editor panel,
+   relay menu, desktop/tray (on fallback) and all VR UI routing still work.
+   Default launch (no flag) must leave all pointer input unchanged.
 5. Panel auto-pick and close/reopen from the PC (not minimize); OpenCode-only
    case if cheap.
 6. Close captured game window → monitor fallback within ~2 s and flat mode.
@@ -36,26 +38,37 @@ feel). Runtime source treats the value as amplitude with fixed pulse and
 wording without a hardware A/B** (send 0.5 / 1.0 / 30; compare relay vs device).
 Full comparison in `WIRE_AND_PORTS.md` §5.
 
-## 3. Diagnosed 2026-12-29 — tray right-click / `-no-pointer`
+## 3. Resolved 2026-12-29 — `-no-pointer` scope (owner request)
 
-- Another sub-agent added `Config::noPointer` (`-no-pointer`), returning early
-  from `UpdatePanelInteraction`/`UpdatePlanePointer`. That suppresses the
-  controller pointer path that moves/clicks the PC mouse on the captured
-  desktop/panel — including right-click (A/X) on the Windows notification area
-  (e.g. the relay tray icon) used to open the relay menu/window selector.
-- Verified tray callback + menu window itself still work with and without
-  `-no-pointer` (`-no-xr` + posted `WM_APP+1 / WM_RBUTTONUP`); the menu opens.
-  Physical mouse works. Only controller pointer/click is suppressed by design.
-- Flag completed and documented in `main.cpp` (usage/config log), root README,
-  `general_wxr/VD2XRAPI05.md`, and these notes; remaining PC-cursor paths
-  guarded; `-help` dangling `-game-scale` fragment removed. Build 0 warnings,
-  selftest PASS; exe+loader synced to `Release/` (hash verified).
-- Separate observation: `Release/VD2XrAPI05.log` from 12:52–12:57 shows a
-  launch with `-forward-input`, markers off, hotkeys off, game-window title
-  miss → desktop, then `present: desktop capture failed: CreateForMonitor
-  (HRESULT 0x80080005)` + `startup failed` ~4 min in. That kills the process
-  (tray disappears). Cause not investigated yet; treat WGC failure/restart
-  separately from the pointer diagnosis. Watch whether it reproduces.
+- Original sub-agent diff made `UpdatePanelInteraction` and
+  `UpdatePlanePointer` early-return globally, which blocked controller
+  right-click on the captured Windows notification area/tray and the panel.
+- Owner clarified: `-no-pointer` must stay **off by default** and only block
+  controller input relayed into XrAPI game experiences (where 6DOF HMD/
+  controller tracking is fed to the game). Relay UI/menu, editor panel, desktop
+  capture, Windows tray/notification area and VR UI routing must never be
+  blocked.
+- Implemented `GamePointerBlocked()` + `UpdateSurface` per-surface
+  `pointerMode`: only the Plane surface is blocked when an actual captured game
+  window is active, or when the monitor was explicitly chosen as game
+  projection (`-game-monitor` / `-game-window monitor`). Desktop fallback after
+  a game window closes is interactive again. Panel/menu/desktop paths and
+  global SendInput/cursor paths are untouched.
+- Verified tray callback + menu window still work via `-no-xr` + posted
+  `WM_APP+1 / WM_RBUTTONUP`; menu opens with/without the flag. Build 0 warnings,
+  `-selftest` PASS; exe+loader synced to `Release/` (hash `55D56EAE…1CF33F`).
+- **WGC/CaptureService follow-up resolved:** the dead Tray right-click on the
+  13:15 instance was not the menu code; the process was hung in WGC
+  `CreateForMonitor` because Windows per-user `CaptureService_2917b794` was
+  stuck `StopPending` (DCOM log: activation of
+  `Windows.Graphics.Capture.Server.CapturableItem` timed out waiting for the
+  service to stop). WGC then fails `0x80080005` after ~4 min and the blocked
+  main thread cannot pump tray messages. `capture.cpp` now runs item creation
+  on an MTA worker with an 8 s timeout and pumps thread messages while waiting
+  (verified: menu opens by real right-click during the wait, startup fails
+  cleanly in 8 s with the stuck-service hint). **Owner action:** reboot Windows
+  (or force-restart the stuck `CaptureService_*`) to clear WGC; the relay
+  cannot capture presentation until that service is healthy.
 
 ## 4. P4 — low-priority cleanup
 
@@ -75,9 +88,11 @@ Full comparison in `WIRE_AND_PORTS.md` §5.
 
 - HEAD `a61b229` tracks source, docs, scripts, project, assets, tests, and
   `external/openxr` (from the 2026-12-05 public commit). Working tree currently
-  has `src/main.cpp` modifications (`-no-pointer` + help fix) and untracked
-  `VD2XrAPI05.code-workspace`; `Release/`, `bin/`, `obj/`, logs, layouts are
-  ignored as intended. Commit boundaries remain an owner decision.
+  has `src/main.cpp` modifications (`-no-pointer` scoping + help fix),
+  `src/capture.cpp` modifications (WGC item timeout + message pump while
+  waiting), active docs updates, and untracked `VD2XrAPI05.code-workspace`;
+  `Release/`, `bin/`, `obj/`, logs, layouts are ignored as intended. Commit
+  boundaries remain an owner decision.
 - Per owner rule, ready-to-deploy builds are synced to `Release/` (exe +
   `openxr_loader.dll`, hash-verified) and left gitignored. Do not force-add
   `Release/`.
@@ -86,12 +101,12 @@ Full comparison in `WIRE_AND_PORTS.md` §5.
 
 | Question | Why |
 |---|---|
-| Should `-no-pointer` stay as an opt-in presentation-only flag, or be removed? | It was added by another sub-agent without docs/logging. Now documented and gated; default off. Keeping it is harmless, but it caused the right-click symptom when active. |
+| Is the game-only `-no-pointer` scope right (captured game window + explicit game-monitor blocked; desktop/panel/menu/tray/VR UI always allowed)? | Owner asked for this on 2026-12-29; flag stays opt-in/default off. Confirm on headset. |
 | Should OpenCode outrank VS Code in the panel list? | List is VS Code-first (`main.cpp:2836`); one-line change in `kPanelCandidates`. |
 | Are `-panel-distance 2.0 / -panel-width 4.8 / center` defaults still wanted? | Only apply when `-panel-*` passed; built-in rig is 1.6×0.9 at 2.2 m. |
 | Is 0.4 first-class or compat-only? | Costs little, covered by `-selftest`; retire only on owner say-so. |
 | Does the target mod present a usable image through the relay quad? | Decides play-path vs dev-only for low-spec-PC case. |
-| What caused `CreateForMonitor (0x80080005)` in the 12:52 run? | If repeatable, WGC capture dies after ~4 min and exits; needs separate investigation (VD/WGC state, another capture process, display mode change, or WGC service failure). |
+| Reboot to clear stuck `CaptureService_*` (or find why it gets stuck StopPending after VD streamer restarts)? | Found 2026-12-29: stuck per-user `CaptureService_2917b794` blocks WGC activation ~4 min → `0x80080005` and freezes the old tray pump. Code now times out in 8 s and pumps messages, but the service still needs OS restart; watch whether it recurs after VD streamer restarts. |
 
 ## 7. Do not do without a named reason
 

@@ -161,7 +161,7 @@ struct Config {
   bool flagsBeforeSuffix = false;
   bool noXr = false;
   bool noHotkeys = false;
-  bool noPointer = false;  // presentation only: never move the PC mouse or click via controllers
+  bool noPointer = false;  // block controller mouse/click/scroll into XrAPI game projection only (off by default)
   int forceGraphics = 0;  // 0 auto, 1 headless, 2 D3D11
 
   // Presentation mode: D3D11 session with a projection layer for the game and
@@ -3601,7 +3601,6 @@ void PollPresentationCaptures() {
 
 // 1 = right, 2 = middle, anything else = left.
 void SendMouseButtonEx(bool down, int button) {
-  if (g_cfg.noPointer) return;
   INPUT input = {};
   input.type = INPUT_MOUSE;
   if (button == 1) {
@@ -3617,7 +3616,6 @@ void SendMouseButtonEx(bool down, int button) {
 // One wheel notch per ~90 ms while the stick is held past the threshold, so a
 // held stick scrolls at a readable rate instead of slamming to the end.
 void SendWheelFromStick(float dy) {
-  if (g_cfg.noPointer) return;
   if (std::fabs(dy) < 0.5f) return;
   static uint64_t last = 0;
   const uint64_t now = GetTickCount64();
@@ -3754,6 +3752,19 @@ bool HandEngaged(const HandFrame& hand) {
          std::fabs(hand.stick[1]) > 0.2f;
 }
 
+// -no-pointer suppresses only PC mouse/click/scroll relayed into an XrAPI game
+// projection: a captured game window, or a monitor explicitly chosen as the
+// game projection. Desktop capture, the editor panel, the relay menu and the
+// relay UI/helpers must keep receiving pointer input. If a captured game window
+// closes and the relay falls back to the monitor, that fallback is desktop UI
+// again (not blocked) unless the user explicitly asked for -game-monitor.
+bool GamePointerBlocked() {
+  if (!g_cfg.noPointer || !g_gameMode) return false;
+  if (!g_gameIsMonitor) return g_gameHwnd && IsWindow(g_gameHwnd);
+  return g_cfg.forceGameMonitor || EqualsCI(g_cfg.gameWindow, "monitor") ||
+         EqualsCI(g_cfg.gameWindow, "game-monitor");
+}
+
 // Direct UI clicks for our own window: the OS mouse path depends on focus and
 // foreground, which a laser-driven virtual cursor cannot guarantee. We own this
 // window, so press the control ourselves.
@@ -3807,7 +3818,9 @@ void UpdateSurface(const FrameData& frame, XrPosef& pose, XrExtent2Df& size,
                    PanelInteraction& state, const char* name, HWND window,
                    bool useCaptureRect, GrabSurface surface,
                    bool pointerAlways = false, unsigned hands = 3) {
-  const bool pointerMode = pointerAlways || !ModFaceLocked();
+  const bool blockPointer =
+      surface == GrabSurface::Plane && GamePointerBlocked();
+  const bool pointerMode = (pointerAlways || !ModFaceLocked()) && !blockPointer;
   const bool leftAllowed = (hands & 1u) != 0;
   const bool rightAllowed = (hands & 2u) != 0;
 
@@ -3938,7 +3951,7 @@ void UpdateSurface(const FrameData& frame, XrPosef& pose, XrExtent2Df& size,
     POINT point = {};
     const XrVector2f& uv = hand == 0 ? leftUv : rightUv;
     if (!screenPoint(uv, point)) return;
-    if (!g_cfg.noPointer) SetCursorPos(point.x, point.y);
+    SetCursorPos(point.x, point.y);
     g_cursorSurface = surface;  // this layer draws the cursor this frame
     if (g_cfg.verbose) {
       // Once a second: the surface, the hand, the UV, the pixel we asked for and
@@ -4008,7 +4021,7 @@ void UpdateSurface(const FrameData& frame, XrPosef& pose, XrExtent2Df& size,
     g_dominantHand = hand;
     POINT point = {};
     if (screenPoint(hand == 0 ? leftUv : rightUv, point)) {
-      if (!g_cfg.noPointer) SetCursorPos(point.x, point.y);
+      SetCursorPos(point.x, point.y);
       g_cursorSurface = surface;
     }
   };
@@ -4641,8 +4654,9 @@ GSurface NearestSurface(const HandFrame& hand, float& distance,
   }
 
   return result;
-}void UpdatePanelInteraction(const FrameData& frame, unsigned hands) {
-  if (g_cfg.noPointer) return;
+}
+
+void UpdatePanelInteraction(const FrameData& frame, unsigned hands) {
   if (StereoImmersiveActive()) return;
   if (!g_panelHwnd || !IsWindow(g_panelHwnd) || !g_panelLayer.active) return;
   const PanelInteraction& state = g_panelInteraction;
@@ -4664,7 +4678,6 @@ GSurface NearestSurface(const HandFrame& hand, float& distance,
 // menu-only settings; mono immersive still gets laser/click/scroll. Stereo
 // immersive additionally hides the coding panel.
 void UpdatePlanePointer(const FrameData& frame, unsigned hands) {
-  if (g_cfg.noPointer) return;
   const bool interactive =
       (!ModFaceLocked() && !g_effectiveStereo) || g_monoImmersiveActive;
   if (!interactive || !g_mainLayer.active) return;
@@ -6993,9 +7006,9 @@ void PrintUsage() {
       "                       CPU, slightly less fresh poses; off by default.\n"
       "  -no-markers          Hide the controllers' markers, lasers, cursor\n"
       "                       and grab spheres.\n"
-      "  -no-pointer          Presentation only: controller rays never move the\n"
-      "                       PC mouse or click the captured desktop/panel. The\n"
-      "                       relay menu still opens from the tray/hotkey/chord.\n"
+      "  -no-pointer          Presentation/UI-safe: block controller mouse/click/\n"
+      "                       scroll only on an XrAPI game projection. The relay\n"
+      "                       menu, editor panel and desktop/tray UI still work.\n"
       "  -log PATH            Also write the console log to PATH.\n"
       "  -dump-frame PATH     Write the first composited frame that has the\n"
       "                       cursor in it as a 32-bit BMP, then continue.\n"
@@ -7302,7 +7315,7 @@ void PrintConfig() {
                         : "tolerant (1/T/true = true)");
   Log("base space: %s", g_cfg.useStage ? "STAGE" : "LOCAL");
   if (g_cfg.noPointer) {
-    Log("controller pointer: DISABLED (-no-pointer; presentation only, no PC mouse/click)");
+    Log("controller pointer: game-only (-no-pointer; game projection blocked, relay UI/desktop/tray still interactive)");
   }
   if (g_cfg.present) {
     Log("presentation: ON (game projection, desktop fallback monitor %d at %.2f m / %.0f deg)",

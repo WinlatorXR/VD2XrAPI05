@@ -266,7 +266,7 @@ PC, with no deploy to the headset.
 | `-tracking-only` | the pre-presentation relay, no HMD image |
 | `-no-display` | data-only relay, no HMD image - explicit request only, never automatic (tray icon: tooltip "Running VD2XrAPI in non-display mode", right-click = close-or-dismiss) |
 | `-picker` | ask which window to capture at startup (a bare launch otherwise = whole desktop, no prompt) |
-| `-no-pointer` | presentation only: controller rays never move the PC mouse or click the captured desktop/panel; the relay menu still opens from the tray icon, hotkey, or controller chord. Presentation-only runs: controller right-click on the captured Windows tray/taskbar is intentionally disabled while this flag is active (log prints `controller pointer: DISABLED`). |
+| `-no-pointer` | game-only pointer suppression: controller mouse/click/scroll is blocked only when relayed into an XrAPI game projection (captured game window, or explicit game-monitor projection). The relay menu, editor panel, desktop capture and Windows tray/notification UI remain interactive in flat and VR modes. Log prints `controller pointer: game-only (-no-pointer...)`. Default off. |
 | `-low-cpu` | sleep away `xrWaitFrame`'s busy wait: ~20% of a core instead of a full one on the tracking path |
 | `-game-window TITLE` | the mod's window as the presented image, instead of the desktop |
 | `-game-distance M` / `-game-scale S` | face-locked quad too close / too small; >1 scale overscans |
@@ -326,6 +326,16 @@ overlaps and missing controls without a session.
 4. **Two windows, one title.** A launcher can expose a helper window that
    Graphics Capture rejects (`CreateForWindow 0x80070057`). Use `-list-windows`
    and `-game-hwnd`, or fall back to `-game-monitor`.
+4b. **A stuck Windows CaptureService makes the tray icon look dead.** If the
+   per-user `CaptureService_<id>` service is stuck in `StopPending`, WGC
+   `CreateForMonitor`/`CreateForWindow` activation blocks inside DCOM for ~4
+   minutes and then fails with `0x80080005`; any app that created its tray icon
+   before capture init stops pumping messages, so right-click does nothing even
+   with a physical mouse (Steam/other icons still work). Check
+   `Get-Service CaptureService_*`; reboot Windows (or force-restart the service)
+   to clear it. The relay now runs WGC item creation on an MTA worker with an
+   8 s timeout and pumps messages while waiting, so its tray/menu stays
+   responsive and the log names the stuck service instead of hanging 4 min.
 5. **Hands arrive rolled 180 degrees on local Z.** Quest 2/VDXR convention;
    the relay flips it by default, `-no-hand-flip-z` shows you the raw values.
 6. **Controllers drop while the head tracks.** VDXR does this when they are

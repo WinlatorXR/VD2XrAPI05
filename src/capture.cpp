@@ -10,9 +10,15 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cwctype>
+#include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace wxr {
@@ -101,46 +107,161 @@ bool MakeWgcDevice(ID3D11Device* d3d, IDirect3DDevice& out,
   return true;
 }
 
-bool CreateItemForMonitor(HMONITOR monitor, GraphicsCaptureItem& item,
-                          std::string& error) {
-  try {
-    auto interop = winrt::get_activation_factory<
-        GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-    const HRESULT hr = interop->CreateForMonitor(
-        monitor, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item));
-    if (FAILED(hr)) {
-      error = HResultMessage("CreateForMonitor", hr);
-      return false;
-    }
-    return true;
-  } catch (const winrt::hresult_error& e) {
-    error = WinRtMessage("CreateForMonitor", e);
-    return false;
-  } catch (...) {
-    error = "CreateForMonitor failed";
+// Windows Graphics Capture activation goes through the per-user
+// CaptureService_<id> COM service. If that service gets stuck in StopPending,
+// CreateForMonitor/CreateForWindow blocks inside DCOM for minutes (about four
+// minutes on this machine) while the main thread - and therefore the tray icon
+// message pump - is frozen, then fails with CO_E_SERVER_EXEC_FAILURE
+// (0x80080005). Run item creation on an MTA worker with a short timeout and
+// pump this thread's messages while waiting, so the relay menu still opens and
+// a stuck service produces a clear failure instead of a dead tray icon.
+constexpr auto kWgcItemTimeout = std::chrono::seconds(8);
+std::atomic<bool> g_wgcItemStuck{false};
+
+bool CreateItemWithTimeout(
+    const char* what,
+    const std::function<bool(GraphicsCaptureItem&, std::string&)>& create,
+    GraphicsCaptureItem& item, std::string& error) {
+  if (g_wgcItemStuck.load()) {
+    error = std::string(what) +
+            " skipped: Windows Graphics Capture service previously timed out "
+            "(CaptureService stuck; reboot Windows or restart CaptureService)";
     return false;
   }
+
+  struct Shared {
+    GraphicsCaptureItem item{nullptr};
+    std::string error;
+    bool ok = false;
+    bool done = false;
+  };
+  Shared shared;
+  std::mutex mutex;
+  std::condition_variable cv;
+
+  std::thread worker([&] {
+    try {
+      // All MTA threads share one apartment, so the GraphicsCaptureItem can be
+      // handed back to the main thread without marshalling.
+      winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    } catch (...) {
+    }
+    GraphicsCaptureItem local{nullptr};
+    std::string localError;
+    bool ok = false;
+    try {
+      ok = create(local, localError);
+    } catch (const winrt::hresult_error& e) {
+      localError = WinRtMessage(what, e);
+    } catch (...) {
+      localError = std::string(what) + " failed";
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      shared.item = local;
+      shared.error = std::move(localError);
+      shared.ok = ok;
+      shared.done = true;
+    }
+    cv.notify_all();
+  });
+
+  const auto deadline = std::chrono::steady_clock::now() + kWgcItemTimeout;
+  bool timedOut = false;
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    while (!shared.done) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= deadline) {
+        timedOut = true;
+        break;
+      }
+      lock.unlock();
+      // Keep the relay's own windows (tray/menu) responsive during startup.
+      MSG msg;
+      while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+      }
+      lock.lock();
+      cv.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(25)),
+                    [&] { return shared.done; });
+    }
+  }
+
+  if (timedOut) {
+    g_wgcItemStuck.store(true);
+    worker.detach();  // still blocked inside DCOM; the process is exiting
+    error = std::string(what) + " timed out after 8 s waiting for Windows " +
+            "Graphics Capture (CaptureService may be stuck in StopPending; " +
+            "reboot Windows or restart CaptureService)";
+    return false;
+  }
+
+  worker.join();
+  if (!shared.ok) {
+    error = shared.error;
+    if (error.find("80080005") != std::string::npos) {
+      error += " [Windows Graphics Capture service failed to start; "
+               "CaptureService may be stuck - reboot Windows]";
+    }
+    return false;
+  }
+  item = shared.item;
+  return true;
+}
+
+bool CreateItemForMonitor(HMONITOR monitor, GraphicsCaptureItem& item,
+                          std::string& error) {
+  return CreateItemWithTimeout(
+      "CreateForMonitor",
+      [monitor](GraphicsCaptureItem& out, std::string& err) {
+        try {
+          auto interop = winrt::get_activation_factory<
+              GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+          const HRESULT hr = interop->CreateForMonitor(
+              monitor, winrt::guid_of<GraphicsCaptureItem>(),
+              winrt::put_abi(out));
+          if (FAILED(hr)) {
+            err = HResultMessage("CreateForMonitor", hr);
+            return false;
+          }
+          return true;
+        } catch (const winrt::hresult_error& e) {
+          err = WinRtMessage("CreateForMonitor", e);
+          return false;
+        } catch (...) {
+          err = "CreateForMonitor failed";
+          return false;
+        }
+      },
+      item, error);
 }
 
 bool CreateItemForWindow(HWND hwnd, GraphicsCaptureItem& item,
                          std::string& error) {
-  try {
-    auto interop = winrt::get_activation_factory<
-        GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-    const HRESULT hr = interop->CreateForWindow(
-        hwnd, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item));
-    if (FAILED(hr)) {
-      error = HResultMessage("CreateForWindow", hr);
-      return false;
-    }
-    return true;
-  } catch (const winrt::hresult_error& e) {
-    error = WinRtMessage("CreateForWindow", e);
-    return false;
-  } catch (...) {
-    error = "CreateForWindow failed";
-    return false;
-  }
+  return CreateItemWithTimeout(
+      "CreateForWindow",
+      [hwnd](GraphicsCaptureItem& out, std::string& err) {
+        try {
+          auto interop = winrt::get_activation_factory<
+              GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+          const HRESULT hr = interop->CreateForWindow(
+              hwnd, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(out));
+          if (FAILED(hr)) {
+            err = HResultMessage("CreateForWindow", hr);
+            return false;
+          }
+          return true;
+        } catch (const winrt::hresult_error& e) {
+          err = WinRtMessage("CreateForWindow", e);
+          return false;
+        } catch (...) {
+          err = "CreateForWindow failed";
+          return false;
+        }
+      },
+      item, error);
 }
 
 bool StartSource(CaptureSource& source, GraphicsCaptureItem item,

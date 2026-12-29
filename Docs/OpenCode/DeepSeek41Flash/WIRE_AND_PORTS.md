@@ -5,7 +5,9 @@ This is what **this implementation** emits and consumes, verified against
 since 2026-12-02). The shared protocol reference remains
 `Docs/general_wxr/XRAPI_V0_4_DESC.md`; this page exists so an agent does not
 have to re-derive the relay's exact behaviour. `-no-pointer` is local
-presentation/input only and does not change any wire field or port.
+presentation/input scoping only (blocks controller mouse relay into an XrAPI
+game projection; relay/desktop UI stays live) and does not change any wire
+field or port.
 
 ## 1. The outbound packet (relay → 7872)
 

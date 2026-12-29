@@ -1,7 +1,7 @@
 # CURRENT_STATE — what VD2XrAPI05 is and does now
 
 **As read from the source and verified on 2026-12-29.** `src/main.cpp` is
-9,003 lines. Paths/anchors in `CODE_MAP.md` are current; the TinselAlpha folder
+9,016 lines. Paths/anchors in `CODE_MAP.md` are current; the TinselAlpha folder
 is archival only. Where any README disagrees, `src/` wins and `DOC_DRIFT.md`
 records it.
 
@@ -25,13 +25,14 @@ records it.
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-On 2026-12-29 after the `-no-pointer`/help edits:
+On 2026-12-29 after the `-no-pointer`/help edits and the WGC startup
+timeout/message-pump hardening in `src/capture.cpp`:
 
 - **0 warnings, 0 errors**, `/W4`, `/std:c++17`, `/MT`, `/O2`, `/GL`,
   `/permissive-`, `/utf-8`.
 - Output `bin\x64\Release\VD2XrAPI05.exe` + `openxr_loader.dll`.
 - Copied both to `Release/`; exe SHA-256 matches:
-  `EC3E6221F43A52CE50A9ECA8901DE2F93DE05292CC81426A3206B4ABA9333767`.
+  `55D56EAE8075FB27F06DFD5E769A8E7D279D8BE7E2DDB534C832D947E51CF33F`.
 
 ### Encoder self-test [build]
 
@@ -186,16 +187,22 @@ BuildFrameData -> BuildPacket -> XrVersion04/05::Encode -> UdpSender -> 127.0.0.
   right, B/Y = middle, stick = scroll. Flat mode only for mouse simulation.
 - **Menu clicks bypass OS mouse** (`ChildWindowFromPointEx`, `BM_CLICK`,
   `LB_ITEMFROMPOINT`) so focus/foreground cannot block them.
-- **`-no-pointer` (2026-12-29):** presentation-only flag, default **off**.
-  Disables controller pointer → PC input entirely: `UpdatePanelInteraction`
-  and `UpdatePlanePointer` return early; `SendMouseButtonEx`,
-  `SendWheelFromStick`, hover/claim `SetCursorPos` are guarded. The relay menu
-  still opens from the tray icon, hotkeys or controller chord and menu laser
-  clicks still dispatch internally. Consequence to remember: with
-  `-no-pointer`, controller right-clicking the captured Windows notification
-  area/tray (or anything in the desktop/panel) does nothing; use the physical
-  mouse or remove the flag. Startup log prints
-  `controller pointer: DISABLED (-no-pointer; ...)` only when active.
+- **`-no-pointer` (2026-12-29, owner-scoped):** default **off**. It blocks
+  controller mouse/click/scroll **only when relayed into an XrAPI game
+  projection**:
+  - dedicated captured game window (`g_gameMode && !g_gameIsMonitor` with
+    valid `g_gameHwnd`) — blocked;
+  - monitor explicitly chosen as game projection (`-game-monitor` /
+    `-game-window monitor`) — blocked;
+  - whole-desktop capture / monitor fallback after game close — **not**
+    blocked (desktop + Windows tray stay interactive);
+  - editor panel and relay menu — **never** blocked, in flat or VR modes.
+
+  Implementation: `GamePointerBlocked()` gates `pointerMode` in `UpdateSurface`
+  for the Plane surface only; grab/manipulation and 6DOF XrAPI tracking are
+  untouched, and no global SendInput/cursor guards remain. Startup log prints
+  `controller pointer: game-only (-no-pointer; game projection blocked, relay
+  UI/desktop/tray still interactive)` only when active.
 - **Tray icon / menu:** `TrayWndProc` opens the real always-on-top menu window
   on right-click, double-click or `WM_CONTEXTMENU` (verified 2026-12-29 with
   `-no-xr` by posting the tray callback; visible even with `-no-pointer`).
@@ -241,9 +248,14 @@ BuildFrameData -> BuildPacket -> XrVersion04/05::Encode -> UdpSender -> 127.0.0.
   `xrWaitFrame` is held.
 - **Capture diagnostics:** attach/closed/fallback/panel reopen/failure lines;
   `present: desktop capture failed: CreateForMonitor (HRESULT ...)` and
-  `startup failed` are fatal at startup/poll (observed 2026-12-29 with
-  `0x80080005` after ~4 min in `Release/VD2XrAPI05.log`; watch this if the relay
-  disappears/tray icon vanishes).
+  `startup failed` are fatal at startup/poll. If Windows' per-user
+  `CaptureService_<id>` is stuck `StopPending`, DCOM blocks WGC item creation
+  for ~4 min and returns `0x80080005`; while blocked the old build's main
+  thread could not pump the tray icon (right-click dead even with physical
+  mouse, while Steam's tray icon worked). `capture.cpp` now creates WGC items
+  on an MTA worker with an 8 s timeout while pumping thread messages, so the
+  tray/menu stays responsive and the log reports the timeout/service hint;
+  reboot Windows or force-restart `CaptureService_*` to clear the system state.
 - **`-dump-frame PATH`:** writes first composited cursor-bearing main-layer
   frame as 32-bit BMP.
 
@@ -291,7 +303,7 @@ flags `-screen-*`/`-panel-*` only override the built-in rig when passed.
 | `-markers` | on | `-no-markers` hides all sprites |
 | `-outlines` | off | `-no-outlines` explicit off |
 | `-hand-flip-z` | **on** | `-no-hand-flip-z` disables |
-| `-no-pointer` | off | controller PC pointer/click/wheel disabled when set; logs DISABLED |
+| `-no-pointer` | off | block controller PC pointer/click/wheel only on XrAPI game projection; relay menu/panel/desktop/tray stay interactive; logs game-only |
 | `-low-cpu` | off | sleeps `xrWaitFrame` spin |
 | `-flags-before-suffix` | off | runtime order is suffix then flags |
 | `-no-xr` | off | receive-only diagnostic; still opens 7278/7728 |
@@ -327,11 +339,13 @@ saved prefs; explicit `-game-scale`/`-game-distance` win over the file.
    fallback; watch AER readback stutter on weak PC.
 8. Menu: Apply gating, Reset/Save enablement, monocular persistence, Close
    menu, Exit confirm.
-9. **Pointer/tray regression check:** launch without `-no-pointer`; in flat
-   mode controller right-click on captured Windows notification-area relay tray
-   icon opens the menu window/window picker. With `-no-pointer`, confirm log
-   says `controller pointer: DISABLED` and controller pointer does nothing,
-   while physical mouse/tray/hotkey/chord still opens menu.
+9. **Pointer/tray check with `-no-pointer`:** log says
+   `controller pointer: game-only (-no-pointer; ...)`; in desktop capture,
+   controller right-click on the captured Windows notification-area relay tray
+   icon still opens the menu window/window picker; in a game-window capture,
+   controller pointer/click/scroll into the game plane is ignored while the
+   editor panel, relay menu and desktop/tray (after game fallback) still work.
+   Default launch (no flag) behaves as before and logs no game-only line.
 10. Haptics: owner-confirmed; recheck only if mapping changed.
 11. 10–15 min soak with menu open/close and two VR toggles; watch memory, pps,
     watchdog, and capture-failure log lines.

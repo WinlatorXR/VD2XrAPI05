@@ -13,26 +13,29 @@ folder roles and `-no-pointer`.
 
 | Where | Claim / issue | Source truth | Status |
 |---|---|---|---|
-| `src/main.cpp` uncommitted diff | New `-no-pointer` flag added without usage/config text or docs | Flag suppresses controller pointer → PC input (`UpdatePanelInteraction`/`UpdatePlanePointer` early return; `SendMouseButtonEx`, `SendWheelFromStick`, cursor warps guarded). Default off. | **FIXED** — added to `PrintUsage`, `PrintConfig` (`controller pointer: DISABLED ...`), root README flag table, `general_wxr/VD2XRAPI05.md` |
+| `src/main.cpp` uncommitted diff | New `-no-pointer` flag added without usage/config text or docs; global early returns blocked panel/desktop/tray | Owner-scoped 2026-12-29: flag stays **off by default** and blocks only controller mouse/click/scroll on an XrAPI game projection (`GamePointerBlocked()` + Plane `pointerMode`). Relay menu, editor panel, desktop capture, Windows tray/notification UI and VR UI routing stay interactive. Log: `controller pointer: game-only (-no-pointer; ...)`. | **FIXED** — added to `PrintUsage`, `PrintConfig`, root README flag table, `general_wxr/VD2XRAPI05.md` |
 | Root `README.md` §14 file tree | Listed `OpenCode/TinselAlpha/` as live and `OpenCode/DeepSeek41Flash/` as archival | Owner reversed this on 2026-12-29: DeepSeek41Flash is active, TinselAlpha archival | **FIXED** in root README |
 | `src/main.cpp` `PrintUsage` | `-game-scale` help ended with dangling `0.019 m / 0.75 in is inside the near plane and clips).` | Belongs to `-game-distance` text already present | **FIXED** |
 | `Docs/OpenCode/DeepSeek41Flash/CURRENT_STATE.md` §5 | `-panel auto` candidates listed only "VS Code, OpenCode, Code" | `kPanelCandidates` (`main.cpp:2836`): VS Code, Cursor, Devin Desktop, Windsurf, Trae, Kiro, Antigravity, Zed, OpenCode, VSCodium, Ollama, generic `Code` | **FIXED** in rewritten CURRENT_STATE |
 | 2026-12-05 TinselAlpha behaviour | Previously documented only in archival folder | Folded into active set: `-no-picker` default on, `-picker` opt-in; `-no-display`/`-tracking-only`/`-headless` data-only + close-only tray popup; immersive game plane display-only (`manipulationAllowed`); `Release/` deploy rule | **FIXED** — active docs updated |
+| `src/capture.cpp` WGC startup | `CreateForMonitor` blocked the main thread ~4 min when Windows `CaptureService_*` was `StopPending`, making tray right-click dead, then failed `0x80080005` | WGC item creation now runs on an MTA worker with 8 s timeout while pumping thread messages; logs stuck-service hint; `-no-pointer` scope unchanged | **FIXED** in `capture.cpp`; OS service still requires reboot/restart to clear |
 
 ### Diagnosis recorded for the right-click symptom
 
-The other sub-agent's 5-line `-no-pointer` diff is the likely cause of "can't
-right-click the notification bar to get the window-select popup" **if the run
-included `-no-pointer`**:
+The other sub-agent's 5-line `-no-pointer` diff was the cause of "can't
+right-click the notification bar to get the window-select popup" **when the run
+included `-no-pointer`**, because it globally early-returned the desktop/panel
+pointer functions:
 
 - The relay's own tray callback/menu window works (verified 2026-12-29 with
   `-no-xr` by posting `WM_APP+1`/`WM_RBUTTONUP` to the tray HWND; menu window
   created and visible with and without `-no-pointer`).
-- With `-no-pointer`, the controller ray path that moves/clicks the PC mouse on
-  the captured desktop/taskbar/panel returns early, so right-click (A/X) on the
-  Windows notification area/tray from in-headset dies — that is how the relay
-  tray icon/menu picker is reached with controllers in flat mode. Physical mouse,
-  `Ctrl+Alt+M/N`, and the controller chord still open the menu.
+- Owner then scoped the flag: default off; only block controller pointer/click/
+  scroll relayed into an XrAPI game projection. Desktop capture, panel, menu,
+  Windows notification area/tray and VR UI routing are explicitly allowed, so
+  controller right-click on the tray still works with `-no-pointer` during
+  desktop capture. Physical mouse, `Ctrl+Alt+M/N`, and the controller chord
+  remain fallbacks.
 - The active `Release/VD2XrAPI05.log` from the 12:52:59 launch shows
   non-default flags (`-forward-input`, markers off, hotkeys off,
   `-game-window "Age of Empires II Expansion"` missed → desktop), then
@@ -65,7 +68,7 @@ included `-no-pointer`**:
 ## 4. Claims that look wrong but are correct
 
 - `-haptics` on by default; `-forward-input` off; `-space LOCAL` default;
-  `-no-pointer` off by default.
+  `-no-pointer` off by default (when set, blocks only XrAPI game projection).
 - Built-in panel and plane identical size/distance, differ only in Y.
 - `-panel-distance`/`-panel-width` inert unless a `-panel-*` placement flag is
   passed; built-in rig is 1.6×0.9 m at 2.2 m.
