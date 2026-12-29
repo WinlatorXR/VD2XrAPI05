@@ -1,131 +1,85 @@
-# DOC_DRIFT — manual vs source, 2026-12-02
+# DOC_DRIFT — manual vs source, checked 2026-12-29
 
-Read this before trusting any prose about defaults. The source is the truth;
-this page records where the product docs have not caught up, with enough detail
-to fix them without re-reading the code.
+Source wins. Severity: **HIGH** changes behaviour/misleads a tester, **MED**
+real inaccuracy, **LOW** cosmetic/stale path.
 
-Severity:
+**Active folders (owner instruction, 2026-12-29):** `Docs/general_wxr/` and
+`Docs/OpenCode/DeepSeek41Flash/`. `Docs/OpenCode/TinselAlpha/` is **archival
+only** (written 2026-12-05); it is not edited or treated as current. Root
+`README.md` is the user manual and was updated in this session for the doc
+folder roles and `-no-pointer`.
 
-- **HIGH** — changes behaviour or misleads a tester about what the tool does.
-- **MED** — a real inaccuracy, but unlikely to break a test.
-- **LOW** — stale path, stale example, or cosmetic.
+## 1. 2026-12-29 session — resolved / new drift
 
-**Status 2026-12-02:** the root `README.md` and `Release/README.txt` were
-brought in line with the source, the panel reopen asymmetry was fixed in code,
-and the `general_wxr` haptics note was corrected. Rows marked **FIXED** below are
-history, not open drift. Haptics are **PARKED**: the owner confirms the relay's
-current mapping works, so the relay code is unchanged.
-
-## 1. Root `README.md`
-
-Line numbers below are the **pre-fix** README.
-
-| Line(s) | Was | Source truth | Status |
-|---:|---|---|---|
-| 76 | `cd tools\VD2XrAPI05` | This repository **is** the tool; build from the repo root. | **FIXED** |
-| 209, 765 | `-game-distance` default `0.30` | `gameDistance = 0.40f` (`main.cpp:176`); menu slider 0.25–1.00, default 0.40 | **FIXED** |
-| 214 | `-panel-distance` default `1.0` | `2.0f` (`main.cpp:182`) | **FIXED** |
-| 216 | `-panel-width` default `1.6` | `4.8f` (`main.cpp:183`) | **FIXED** |
-| 218 | `-panel-side right/left`, default `right` | accepts `right`, `left` or `center`; default `panelCentered = true` (`main.cpp:187-188`) | **FIXED** |
-| 236 | "flat plane … a 58° wide screen 2.2 m away" | Built-in rig is two **1.60 × 0.90 m** quads at 2.2 m (`main.cpp:905-912`); `58°`/`-screen-fov` applies only when `-screen-distance` or `-screen-fov` is passed (`main.cpp:2703-2715`) | **FIXED** |
-| 240 | "The VS Code panel opens closer (1.0 m)" | Built-in panel is at the same 2.2 m, `y=+0.50` above the plane's `y=-0.50` (`main.cpp:905-912`) | **FIXED** |
-| 212 | `-panel auto` "looks for a `Visual Studio Code` window" | Startup and the 5 s reopen scan share `FindPanelWindow()`: VS Code, Cursor, Devin Desktop/Windsurf, Trae, Kiro, Antigravity, Zed, OpenCode, VSCodium, Ollama, then `Code`; explicit `-panel-title` overrides. Only one panel is attached at a time. | **FIXED** |
-| 140–165 | flag table | Added `-game-scale`, `-capture-gamma`, `-capture-scale`, `-no-panel`, `-hand-flip-z`, `-panel-side center`, and the `Ctrl+Alt+V` panel-focus hotkey. | **FIXED** |
-| 370 | "this project's own `src/xr/client.cpp`" | No such file exists in the standalone tree; the reference was inherited from the AoE2 mod. | **FIXED** |
-| 524, 535, 804 | haptics described as runtime-parity milliseconds | The relay maps the value to a millisecond duration at amplitude 1; the runtime source uses amplitude with a fixed pulse. The owner confirms the relay feel works, so the relay mapping is unchanged and the README now calls it owner-verified, not runtime-identical. | **PARKED** |
-
-Other root-README claims checked and still correct: 0.4/0.5 scope, `client0`,
-suffix-before-flags, mixed precision, integer `HMD_SYNC`, tracking-loss hold,
-haptics-on-by-default, forwarding-off-by-default, menu/panel priority, layer
-budget, near-plane black, WGC instead of duplication, PrintWindow for the menu,
-Apply gating, and the `Ctrl+Alt+M`/`N`/`Shift+M` fallback order.
-
-## 2. `Release/README.txt`
-
-| Line | Was | Source truth | Status |
-|---:|---|---|---|
-| 74 | "Ctrl+Alt+N (or Ctrl+Alt+M if free)" | The code tries **M, then N, then Ctrl+Shift+M**, and logs which registered (`main.cpp:8171-8183`) | **FIXED** — list corrected, `Ctrl+Alt+V` added |
-| 91 | haptics "use the mod's own values (milliseconds, 150 Hz)" | The relay maps values to milliseconds at 150 Hz; owner-verified | **FIXED** — wording says owner-verified |
-| 99 | immersive distance default 0.40 | Correct | — |
-
-The rest of `Release/README.txt` (setup, picker, controls, scope, credits) is
-consistent with the code.
-
-## 3. Test scripts
-
-| File / line | Was | Source truth | Status |
+| Where | Claim / issue | Source truth | Status |
 |---|---|---|---|
-| `test/send_state.ps1:11` | "Haptics are a duration in frames" | The relay maps the value to milliseconds; the runtime source describes a level. | **FIXED** — comment now says milliseconds and points at `general_wxr` |
-| `test/send_state.ps1:12-13` | "MODE_VR 0 stops the runtime's inbound stream; the relay just logs it" | Correct for the runtime and the relay | — |
-| `test/sniff_xrapi.ps1:7-11` | 0.4 = 32, 0.5 = 41; token positions | Correct; matches `-selftest` | — |
-| `test/send_inputapi.ps1:18-22` | tolerant `M,1` is left true; strict is false; bad K is `KEY_NONE` | Correct | — |
+| `src/main.cpp` uncommitted diff | New `-no-pointer` flag added without usage/config text or docs | Flag suppresses controller pointer → PC input (`UpdatePanelInteraction`/`UpdatePlanePointer` early return; `SendMouseButtonEx`, `SendWheelFromStick`, cursor warps guarded). Default off. | **FIXED** — added to `PrintUsage`, `PrintConfig` (`controller pointer: DISABLED ...`), root README flag table, `general_wxr/VD2XRAPI05.md` |
+| Root `README.md` §14 file tree | Listed `OpenCode/TinselAlpha/` as live and `OpenCode/DeepSeek41Flash/` as archival | Owner reversed this on 2026-12-29: DeepSeek41Flash is active, TinselAlpha archival | **FIXED** in root README |
+| `src/main.cpp` `PrintUsage` | `-game-scale` help ended with dangling `0.019 m / 0.75 in is inside the near plane and clips).` | Belongs to `-game-distance` text already present | **FIXED** |
+| `Docs/OpenCode/DeepSeek41Flash/CURRENT_STATE.md` §5 | `-panel auto` candidates listed only "VS Code, OpenCode, Code" | `kPanelCandidates` (`main.cpp:2836`): VS Code, Cursor, Devin Desktop, Windsurf, Trae, Kiro, Antigravity, Zed, OpenCode, VSCodium, Ollama, generic `Code` | **FIXED** in rewritten CURRENT_STATE |
+| 2026-12-05 TinselAlpha behaviour | Previously documented only in archival folder | Folded into active set: `-no-picker` default on, `-picker` opt-in; `-no-display`/`-tracking-only`/`-headless` data-only + close-only tray popup; immersive game plane display-only (`manipulationAllowed`); `Release/` deploy rule | **FIXED** — active docs updated |
 
-## 4. `Docs/general_wxr/` — corrected in this session
+### Diagnosis recorded for the right-click symptom
 
-These are shared files; the corrections are general to every XrAPI client, not
-just this relay.
+The other sub-agent's 5-line `-no-pointer` diff is the likely cause of "can't
+right-click the notification bar to get the window-select popup" **if the run
+included `-no-pointer`**:
 
-| File / line | Old claim | Corrected to |
-|---|---|---|
-| `XRAPI_V0_4_DESC.md` §4, haptics bullet | "vibration duration in frames … not an amplitude" | The 7278 value is an **amplitude/level**. The runtime passes it to `vibrateController` as intensity with a fixed internal duration and decays it by 0.1 per frame. `main` uses a 1 ms pulse; `cmod_bionic` uses 1 s. See `WIRE_AND_PORTS.md` §5 for citations. |
-| `README.md` "Haptics never stop" | "Haptics are a duration in frames, so decay the number you send" | The value is a level; sending 0 does not clear it because only values > 0 are stored, and the runtime decays it by 0.1 per frame. |
-| `VD2XRAPI05.md` §3 presentation paragraph | "a 58 degree screen 2.2 m away" | Current built-in rig is two 1.6 × 0.9 m panels at 2.2 m; `-screen-distance`/`-screen-fov` build a computed plane instead. |
+- The relay's own tray callback/menu window works (verified 2026-12-29 with
+  `-no-xr` by posting `WM_APP+1`/`WM_RBUTTONUP` to the tray HWND; menu window
+  created and visible with and without `-no-pointer`).
+- With `-no-pointer`, the controller ray path that moves/clicks the PC mouse on
+  the captured desktop/taskbar/panel returns early, so right-click (A/X) on the
+  Windows notification area/tray from in-headset dies — that is how the relay
+  tray icon/menu picker is reached with controllers in flat mode. Physical mouse,
+  `Ctrl+Alt+M/N`, and the controller chord still open the menu.
+- The active `Release/VD2XrAPI05.log` from the 12:52:59 launch shows
+  non-default flags (`-forward-input`, markers off, hotkeys off,
+  `-game-window "Age of Empires II Expansion"` missed → desktop), then
+  `present: desktop capture failed: CreateForMonitor (HRESULT 0x80080005)` and
+  `startup failed` at 12:57:01 (~4 min later). If the tray icon disappeared
+  entirely, that fatal exit is the separate reason; watch for recurrence.
 
-Deliberately **not** changed:
-
-- `TOOLS.md:150` and `VD2XRAPI05.md:13` say `tools/VD2XrAPI05`. That is correct
-  in a game repository where the tool is vendored under `tools/`; this standalone
-  repo is the exception. Our docs give the standalone paths.
-- `VD2XRAPI05.md` §5 pitfalls are still valid: WGC vs duplication, near-plane
-  black, layer order/limit, launcher title collision, hand roll, tracking loss,
-  focus/`SYNCHRONIZED`, DPI, null `HWND`, grab-state expiry, panel angular size.
-
-## 5. Code/document inconsistencies that are not just prose
+## 2. Still-open code/comment drift (carried, LOW)
 
 | Item | Detail | Severity |
 |---|---|---|
-| Panel reopen candidate list | Startup and `TryReopenPanel()` now share `FindPanelWindow()`, which uses `Visual Studio Code`, `OpenCode`, `Code` (or the explicit `-panel-title`). OpenCode now reopens like VS Code. | **FIXED** |
-| Session-resource cleanup | `DestroySessionResources()` destroys main, panel, marker, laser and grab-frame swapchains, but not the **menu**, **cursor** or **grab-dot** layers. Those are destroyed at the next `CreateLayerSwapchain`, which can run after the session is gone. Harmless so far (also noted in the AoE2 handover). | **LOW** |
-| Stale comment on `MODE_VR` | A comment near `EndFramePresent` still says "the mod decides which of the two presentations is used"; the actual rule is `ModFaceLocked() == g_vrMode`, owner-chosen. `g_lastModeVr` is logged only. | **LOW** comment |
-| Tray tooltip | The icon tooltip says "right-click to switch the presented window"; right-click actually opens the full menu, like double-click. | **LOW** |
-| `-game-window monitor` | Both `-game-window monitor` and `-game-monitor` are accepted; the usage text lists only the latter. | **LOW** |
-| `-hand-flip-z` / `-no-panel` | Both were accepted and in `PrintUsage` but absent from the README flag table. | **FIXED** — both now documented |
+| Session-resource cleanup | `DestroySessionResources()` does not destroy menu/cursor/grab-dot layer swapchains; they are recreated on next use. Harmless so far. | LOW |
+| Stale `MODE_VR` comment | Comment near `EndFramePresent` says "The mod decides which of the two presentations is used"; actual rule is owner-set `g_vrMode`, `MODE_VR` logged only. | LOW comment |
+| Tray tooltip | Tooltip says "right-click to switch the presented window"; right-click opens the menu window. | LOW |
+| Run freshness | `run.cmd` launches whatever exe is in `bin/` even if sources are newer; line-1 build stamp allows a cheap freshness check. | LOW |
 
-## 6. Claims that look suspicious but are correct
+## 3. Checked and consistent
 
-- **`-haptics` is on by default** even though the relay is a development tool;
-  `-no-haptics` exists for quiet testing. `main.cpp:159`.
-- **`-space LOCAL` is the default**, with a fallback to LOCAL if STAGE is
-  unavailable; `-space STAGE` is opt-in. `main.cpp:1264-1271`.
-- **The built-in plane and panel are the same size and distance**, one above the
-  other. That is intentional, not a copy/paste bug: `kDefaultPanelPose` /
-  `kDefaultPlanePose` differ only in Y.
-- **`-panel-distance`/`-panel-width` do not affect the built-in rig** unless a
-  `-panel-*` placement flag is passed; the built-in rig is the captured default
-  the owner liked (`UpdatePresentationLayout`, `main.cpp:2699-2745`).
-- **The renderer is not used for the game image.** Even though a D3D11 session
-  exists, the game is a captured window on a quad; the relay never draws the
-  game's frames and never draws a sync pixel.
-- **`-forward-input` is off** even though the InputAPI path is implemented. That
-  is deliberate; a stray `K,`/`M,` must not type into the PC.
-- **`-no-xr` still opens 7278/7728** and keeps the status line alive; it is the
-  right mode for testing InputAPI without a headset.
-- **`-low-cpu` is not a fix for presentation cost**, only for the relay's share
-  of `xrWaitFrame`; VDXR's compositor still costs what it costs.
+- Root README and `Release/README.txt`: defaults, rig, panel list, flags,
+  hotkeys, data-only tray behaviour, no-picker default, immersive grab rule,
+  haptics owner-verified wording. (`Release/README.txt` was not regenerated
+  into the zip this session; it already describes the 2026-12-05 Alpha build.
+  It does not mention `-no-pointer` yet — add when repackaging.)
+- Wire/token contract unchanged and covered by `-selftest` PASS on 2026-12-29:
+  0.4 = 32 tokens, 0.5 = 41, suffix before flags, precision passes.
+- `Docs/general_wxr/` haptics correction (7278 value is amplitude/level at
+  runtime, relay maps to milliseconds and owner-verified) remains the shared
+  truth; relay mapping stays parked.
 
-## 7. Status of the fixes
+## 4. Claims that look wrong but are correct
 
-- **Haptics** — parked. The owner confirms the relay mapping works; no code
-  change, and the README now says owner-verified rather than runtime-identical.
-- **Root README** — updated: defaults, rig, flags, hotkeys, haptics wording,
-  build path, file tree, stale `src/xr/client.cpp` reference.
-- **`Release/README.txt`** — updated: hotkey fallback list, `Ctrl+Alt+V`,
-  haptics wording.
-- **Panel reopen** — fixed in code with `FindPanelWindow()`; startup and reopen
-  share the same list.
-- **`test/send_state.ps1`** — haptics comment corrected.
+- `-haptics` on by default; `-forward-input` off; `-space LOCAL` default;
+  `-no-pointer` off by default.
+- Built-in panel and plane identical size/distance, differ only in Y.
+- `-panel-distance`/`-panel-width` inert unless a `-panel-*` placement flag is
+  passed; built-in rig is 1.6×0.9 m at 2.2 m.
+- `MODE_VR = 0` does not stop this relay (real runtime would) — deliberate.
+- FOV degrees, integer `HMD_SYNC`, suffix-before-flags, mixed precision.
+- Immersive game plane display-only; coding panel still grabbable.
+- Sync pixel read only, never drawn; only for game-window captures.
 
-Remaining items are the low-priority comment/tooltip/cleanup notes in
-`NEXT_WORK.md` §5 and the owner-only headset verification in §4. Only then
-consider new features; the wire and presentation are already beyond what the
-manual described.
+## 5. Historical 2026-12-02 fixes (still in force)
+
+- Root README flag/default fixes: `-game-distance` 0.40, panel defaults
+  2.0/4.8/center, built-in 1.6×0.9 rig at 2.2 m, added `-game-scale`,
+  `-capture-gamma`, `-capture-scale`, `-no-panel`, `-hand-flip-z`,
+  `-panel-side center`, `Ctrl+Alt+V`; stale `src/xr/client.cpp` removed.
+- Panel reopen shares `FindPanelWindow()`; one `EnumWindows` pass; 5 s retry.
+- `test/send_state.ps1` haptics comment corrected; `general_wxr` haptics note
+  corrected (runtime value is amplitude/level, not duration in frames).

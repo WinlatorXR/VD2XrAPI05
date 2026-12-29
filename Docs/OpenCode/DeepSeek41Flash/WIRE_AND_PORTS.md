@@ -1,9 +1,11 @@
 # WIRE_AND_PORTS — what goes out and what comes back
 
 This is what **this implementation** emits and consumes, verified against
-`src/xrapi.cpp`, `src/main.cpp` and the self-test on 2026-12-02. The shared
-protocol reference remains `Docs/general_wxr/XRAPI_V0_4_DESC.md`; this page
-exists so an agent does not have to re-derive the relay's exact behaviour.
+`src/xrapi.cpp`, `src/main.cpp` and the self-test on 2026-12-29 (wire unchanged
+since 2026-12-02). The shared protocol reference remains
+`Docs/general_wxr/XRAPI_V0_4_DESC.md`; this page exists so an agent does not
+have to re-derive the relay's exact behaviour. `-no-pointer` is local
+presentation/input only and does not change any wire field or port.
 
 ## 1. The outbound packet (relay → 7872)
 
@@ -173,7 +175,7 @@ it runs at that eye's lower rate. Flat mode is unaffected.
 
 ### 5.1 What the relay does
 
-`ApplyHaptic()` (`main.cpp:5384`) does:
+`ApplyHaptic()` (`main.cpp:5872`) does:
 
 ```
 duration = clamp(value, 1.0, 1000.0) milliseconds
