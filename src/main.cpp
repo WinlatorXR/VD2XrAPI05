@@ -2805,14 +2805,31 @@ void UpdateStereoFromCapture() {
 
 // Mono immersive is the "MODE_3D 0" presentation: face-mounted, pushed out to
 // the flat-screen distance, with the laser/mouse interactions enabled.
+extern float g_lastFovX;
+extern float g_lastFovY;
 void UpdateMonoImmersivePose(const FrameData& frame) {
   g_monoImmersiveActive = g_vrMode && !g_effectiveStereo && frame.hmdValid;
   if (!g_monoImmersiveActive) return;
 
+  // The quad is a display fixed to the head: it must carry the head's roll too
+  // (LookAtQuat kept world up, so a rolled head saw the frame stay upright).
   const float distance = std::max(g_cfg.screenDistance, 1.0f);
   const float scale = std::clamp(g_cfg.gameScale, 0.5f, 2.0f);
-  const float fovX = std::clamp(frame.fovX, 1.0f, 179.0f);
-  const float fovY = std::clamp(frame.fovY, 1.0f, 179.0f);
+  // The captured frame was rendered by the mod with the FOV it reports in
+  // HMD_STATE (HMD_FOVX/Y). Sizing the quad with the runtime FOV instead
+  // magnifies the image and overshoots camera rotation; prefer the mod's FOV
+  // once it has spoken, fall back to the runtime's before that.
+  const bool haveModFov = g_lastFovX > 1.0f && g_lastFovX < 179.0f &&
+                          g_lastFovY > 1.0f && g_lastFovY < 179.0f;
+  const float fovX = std::clamp(haveModFov ? g_lastFovX : frame.fovX, 1.0f, 179.0f);
+  const float fovY = std::clamp(haveModFov ? g_lastFovY : frame.fovY, 1.0f, 179.0f);
+  static int lastLoggedFov = -1;
+  if ((haveModFov ? 1 : 0) != lastLoggedFov) {
+    lastLoggedFov = haveModFov ? 1 : 0;
+    Log("mono immersive quad: FOV %.2f x %.2f (%s; runtime %.2f x %.2f)",
+        fovX, fovY, haveModFov ? "mod HMD_STATE" : "runtime fallback",
+        frame.fovX, frame.fovY);
+  }
   const float width =
       2.0f * distance * std::tan(fovX * (kPi / 360.0f)) * scale;
   const float height =
@@ -2823,7 +2840,7 @@ void UpdateMonoImmersivePose(const FrameData& frame) {
   const XrVector3f centre = VecAdd(frame.hmd.position, VecScale(forward, distance));
   g_monoImmersivePose = IdentityPose();
   g_monoImmersivePose.position = centre;
-  g_monoImmersivePose.orientation = LookAtQuat(centre, frame.hmd.position);
+  g_monoImmersivePose.orientation = frame.hmd.orientation;
   NormalizeQuat(g_monoImmersivePose.orientation);
   g_monoImmersiveSize = {width, height};
 }
@@ -3753,13 +3770,15 @@ bool HandEngaged(const HandFrame& hand) {
 }
 
 // -no-pointer suppresses only PC mouse/click/scroll relayed into an XrAPI game
-// projection: a captured game window, or a monitor explicitly chosen as the
-// game projection. Desktop capture, the editor panel, the relay menu and the
-// relay UI/helpers must keep receiving pointer input. If a captured game window
-// closes and the relay falls back to the monitor, that fallback is desktop UI
-// again (not blocked) unless the user explicitly asked for -game-monitor.
+// projection while the relay is in its face-locked VR mode: a captured game
+// window, or a monitor explicitly chosen as the game projection. In 2D panel
+// mode (flat plane, even with MODE_VR != 0 from the mod) the mouse stays fully
+// usable, and the desktop, editor panel, relay menu and UI/helpers always keep
+// receiving pointer input. If a captured game window closes and the relay falls
+// back to the monitor, that fallback is desktop UI again (not blocked) unless
+// the user explicitly asked for -game-monitor.
 bool GamePointerBlocked() {
-  if (!g_cfg.noPointer || !g_gameMode) return false;
+  if (!g_cfg.noPointer || !g_gameMode || !g_vrMode) return false;
   if (!g_gameIsMonitor) return g_gameHwnd && IsWindow(g_gameHwnd);
   return g_cfg.forceGameMonitor || EqualsCI(g_cfg.gameWindow, "monitor") ||
          EqualsCI(g_cfg.gameWindow, "game-monitor");
@@ -4777,9 +4796,8 @@ void EndFramePresent(const XrFrameState& frameState, const FrameData& frame) {
       size = g_monoImmersiveSize;
     } else {
       const float d = g_cfg.gameDistance;
-      // Face-locked but ROLL-FREE: the quad follows the head's position, yaw and
-      // pitch with world up, so a mod that rolls its own camera is not
-      // double-rolled.
+      // Face-locked to the head, roll included: the mod's camera does all the
+      // rotation, so the display itself must be a true head-fixed quad.
       const float scale = std::clamp(g_cfg.gameScale, 0.5f, 2.0f);
       const float width = 2.0f * d * std::tan(fovX * (kPi / 360.0f)) * scale;
       const float height = 2.0f * d * std::tan(fovY * (kPi / 360.0f)) * scale;
@@ -4787,7 +4805,7 @@ void EndFramePresent(const XrFrameState& frameState, const FrameData& frame) {
           QuatRotate(frame.hmd.orientation, {0.0f, 0.0f, -1.0f});
       const XrVector3f centre = VecAdd(frame.hmd.position, VecScale(forward, d));
       pose.position = centre;
-      pose.orientation = LookAtQuat(centre, frame.hmd.position);
+      pose.orientation = frame.hmd.orientation;
       NormalizeQuat(pose.orientation);
       size = {width, height};
     }
