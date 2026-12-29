@@ -1,126 +1,102 @@
-# OpenCode / DeepSeek V4.1 Flash — notes for VD2XrAPI05
+# OpenCode / DeepSeek V4.1 Flash — live notes for VD2XrAPI05
 
-**Written 2026-12-02.** This is the live documentation set for the standalone
-relay from this point on. The root `README.md` is the user manual; the
-`Docs/general_wxr/` set is the shared WinlatorXR/XrAPI guidance that travels
-between ports and tools. Where any of them disagree with `src/`, the source is
-the truth and `DOC_DRIFT.md` records the difference.
+**Updated 2026-12-29.** This folder and `Docs/general_wxr/` are the **active**
+documentation sets. `Docs/OpenCode/TinselAlpha/` was written on 2026-12-05 and
+is **archival only** — do not edit it and do not treat it as current where it
+disagrees with `src/` or this folder. The root `README.md` is the user manual;
+the source is the truth and `DOC_DRIFT.md` records any difference.
 
-## What this session did
+## What changed since the 2026-12-02 notes
 
-1. Read the root `README.md`, then every file in `Docs/general_wxr/` in the
-   order its own `README.md` gives.
-2. Read the complete source: `src/main.cpp` (~8,000 lines), `xrapi`, `udp`,
-   `input_forward`, `capture`, and the three PowerShell test scripts.
-3. Built x64 Release from the standalone tree with `build.ps1`:
-   **0 warnings, 0 errors**, exe at `bin\x64\Release\VD2XrAPI05.exe`.
-4. Ran `-selftest`: **PASS**, 0.4 = 32 tokens, 0.5 = 41 tokens, order and
-   precision checks green.
-5. Checked the relay's defaults against the source rather than the manual, and
-   checked the haptics claim against the WinlatorXR source (`XrHaptics.java`,
-   `xr/input.c`, both `main` and `cmod_bionic`). The owner reports the current
-   relay haptics feel is working, so the mapping is parked, not changed.
-6. Found and documented the drift, and folded the general protocol correction
-   back into `Docs/general_wxr/` (the runtime value is an amplitude/level, not
-   a duration). The relay's own millisecond mapping stays as the verified
-   behaviour.
-7. Fixed panel selection: startup and reopen now share one priority list
-   (VS Code, Cursor, Devin Desktop/Windsurf, Trae, Kiro, Antigravity, Zed,
-   OpenCode, VSCodium, Ollama, Code), show only the first match, and re-search
-   every 5 s when none is open. The lookup is one `EnumWindows` pass. Rebuilt:
-   0 warnings, selftest PASS.
-8. Updated the root `README.md` and `Release/README.txt` to the source defaults,
-   missing flags and the new panel selection behaviour.
-9. Implemented AER/SBS presentation from the final owner decisions: `MODE_3D`
-   content-only switching, SBS half-quads, AER living double-wide texture with
-   per-eye hold, `(5,5)` blue/green sync pixel, mono immersive at ~2 m with
-   mouse/lasers, Force Monocular VR (AER and SBS) menu option, and
-   flat-on-game-window-loss.
+The 2026-12-05 TinselAlpha work was previously documented only in the now
+archival folder. It is folded into this active set:
 
-Nothing in the presentation path was verified on a headset in this session. The
-build and the encoder were verified on the PC; the presentation, chords and
-clicks still need the owner. Haptics are owner-confirmed working.
+- `-no-picker` is the **default** (bare launch = whole desktop, no prompt);
+  `-picker` opts back into the numbered console picker.
+- `-no-display` / `-tracking-only` / `-headless` are explicit data-only modes.
+  Their tray icon stays and right-click opens a small modal Close-or-dismiss
+  popup (no presentation stream to freeze).
+- In immersive (VR) mode the game/desktop plane is display-only: grips cannot
+  grab, push, scale or turn it; the coding panel can still be grabbed. Flat
+  mode is unchanged.
+- `Release/` is the ready-to-deploy folder (exe + loader dll + launcher/manual;
+  hash-checked against `bin/`). It stays gitignored; the owner publishes it.
 
-## The one-paragraph verdict
+## What this 2026-12-29 session did
 
-This is a real, working relay, not a sketch: the wire encoder is small and
-correct, the self-test is meaningful, the build is clean at `/W4`, and the
-presentation layer is a substantial piece of desktop software in its own right.
-The tool was **ahead of its own manual** — the built-in flat/panel rig, panel
-placement defaults, missing flags and haptics wording in the root README all
-described an earlier tuning session. Both READMEs now match the source. The one
-behavioural question was **what a positive `L_HAPTICS`/`R_HAPTICS` value means**:
-the runtime source treats it as vibration amplitude, while the relay maps it to
-a millisecond duration. The owner reports the current feel works, so the relay
-mapping is parked; the `general_wxr` note remains for the next time it is
-touched. Tracking is unaffected.
+1. Read the active source and docs, including the 2026-12-05 archival notes,
+   and folded those still-current behaviours into this folder.
+2. **Diagnosed the "can't right-click the notification bar / tray to open the
+   window-select popup" regression.** The only uncommitted source change was a
+   five-line `-no-pointer` addition from another sub-agent:
+   - `UpdatePanelInteraction()` and `UpdatePlanePointer()` return immediately
+     when `g_cfg.noPointer` is true.
+   - Those two functions are what turn controller rays into PC mouse movement,
+     clicks (right-click = A/X) and scroll on the captured panel/desktop.
+   - Therefore, in flat mode, right-clicking the captured Windows notification
+     area/tray with a controller does nothing while `-no-pointer` is active.
+     The relay tray icon's own click callback and the menu window are fine:
+     tested with `-no-xr` by sending `WM_APP+1 / WM_RBUTTONUP` to the tray HWND
+     with and without `-no-pointer`; the menu window is created and visible.
+   - The physical PC mouse still opens the tray menu; the relay menu also opens
+     from the tray icon, `Ctrl+Alt+M/N`, or the L+R trigger + both stick-click
+     chord. The Release log from 12:52:59 shows the launch used non-default
+     flags (`-forward-input`, markers off, hotkeys off, game-window title); if
+     `-no-pointer` was on the command line that explains the dead controller
+     right-click. It is now printed in the config log so this is unambiguous.
+   - After ~4 minutes that same session logged `present: desktop capture
+     failed: CreateForMonitor (HRESULT 0x80080005)` and `startup failed`, so
+     the tray icon may also have disappeared because the process exited. Check
+     the log/relaunch; that capture failure is a separate WGC/desktop issue.
+3. Completed the `-no-pointer` flag rather than leaving it half-wired:
+   documented in `PrintUsage`, `README.md` and `general_wxr/VD2XRAPI05.md`;
+   logged as `controller pointer: DISABLED (-no-pointer; ...)`; guarded the
+   remaining controller mouse paths (`SendMouseButtonEx`,
+   `SendWheelFromStick`, menu-surface `SetCursorPos`) so it truly never moves
+   the PC mouse or clicks while still allowing the relay menu to be driven by
+   the tray/hotkey/chord and direct menu clicks.
+4. Removed the dangling `-game-scale` help line left from the earlier edit.
+5. Rebuilt `Release|x64`: **0 warnings, 0 errors**; `-selftest`: **PASS**.
+   Copied `VD2XrAPI05.exe` and `openxr_loader.dll` to `Release/`; SHA-256 of
+   the exe matches `bin/` (`EC3E6221…33767`).
 
-## Read in this order
+## Files here
 
 | File | What it is |
 |---|---|
-| **[CURRENT_STATE.md](CURRENT_STATE.md)** | What the tool does now, verified defaults, build/run/verify, and what is still owner-only |
-| **[CODE_MAP.md](CODE_MAP.md)** | The files and the section map of the monolithic `main.cpp`; where to change what |
-| **[WIRE_AND_PORTS.md](WIRE_AND_PORTS.md)** | The exact 0.4/0.5 wire, ports, 7278/7728 semantics, and the haptics finding |
-| **[DOC_DRIFT.md](DOC_DRIFT.md)** | Manual vs source, with line references and severity. Read before trusting any prose about defaults |
-| **[NEXT_WORK.md](NEXT_WORK.md)** | The decision list, in order, with the experiments that settle each item |
+| **[CURRENT_STATE.md](CURRENT_STATE.md)** | Current identity, build/verify status, defaults, features, owner-only checks |
+| **[CODE_MAP.md](CODE_MAP.md)** | Files and current `main.cpp` anchors (2026-12-29 line numbers) |
+| **[WIRE_AND_PORTS.md](WIRE_AND_PORTS.md)** | This relay's exact emit/consume contract and ports |
+| **[DOC_DRIFT.md](DOC_DRIFT.md)** | Manual vs source drift, active-folder policy, open low-priority items |
+| **[NEXT_WORK.md](NEXT_WORK.md)** | Owner headset checklist, parked items, cleanup, open questions |
 
 ## Provenance tags
 
-Used throughout this folder:
-
 | Tag | Means |
 |---|---|
-| **[verified]** | read directly out of `src/` or produced by a command run on 2026-12-02 |
-| **[build]** | confirmed by the Release build or `-selftest` in this session |
+| **[verified]** | read from `src/` or produced by a command run on 2026-12-29 |
+| **[build]** | confirmed by the 2026-12-29 Release build or `-selftest` |
 | **[spec]** | from `Docs/general_wxr/` or the XrApi documentation |
-| **[runtime]** | from the WinlatorXR Java/native source, with the branch named |
+| **[runtime]** | from the WinlatorXR Java/native source, branch named |
 | **[owner]** | requires the headset and the owner's judgement |
-| **[unverified]** | an assumption or a stale doc claim; do not build on it |
+| **[unverified]** | an assumption; do not build on it |
 
-## Standing rules inherited unchanged
+## Standing rules
 
 - **Hard scope is XrApi 0.4 and 0.5.** No 0.6/0.7, no binary packets, no
-  dynamic spaces, no drawn sync pixel. AER/SBS presentation of captured windows
-  is supported (flat per-eye quads, no projection/reprojection). The tool is a
-  relay, not a runtime replacement.
-- **Never ship the relay in place of a device test.** It cannot answer comfort,
-  latency, device frame time, or the sync pixel.
-- **One change per restart or deploy**, and diagnostics behind `-verbose` only.
-- **The owner's rig is data, not clutter.** `VD2XrAPI05.layout` next to the exe
-  holds the saved flat/VR layouts and presentation preferences; do not delete it
-  to "clean up".
-- **Build stamp first.** The relay logs `__DATE__ __TIME__` on line 1; check it
-  before believing a result.
-- **Do not relitigate the shared choices** in `Docs/general_wxr/CLAUDE.md`
-  (0.4/0.5 target, direct modding, keep the game's renderer, measure on device)
-  unless the owner asks.
-
-## What this folder is not
-
-- **Not a user manual.** The root `README.md` and `Release/README.txt` are for
-  the person running the exe; this folder is for the agent maintaining it.
-- **Not a second protocol specification.** `WIRE_AND_PORTS.md` records what
-  this implementation emits and consumes; `Docs/general_wxr/XRAPI_V0_4_DESC.md`
-  remains the shared protocol reference.
-- **Not a device report.** No claim here has been re-verified on the Quest 3
-  since the standalone extraction.
-
-## What changed in `general_wxr`
-
-The haptics fact is general to every XrAPI client:
-
-- `Docs/general_wxr/XRAPI_V0_4_DESC.md` section 4 now says the 7278 value is an
-  **amplitude/level** and explains the fixed internal duration and the 0.1/frame
-  decay. It explicitly corrects the old "duration in frames" claim.
-- `Docs/general_wxr/README.md`'s "Haptics never stop" row now says the same.
-
-The relay's own haptics mapping was **not** changed: the owner confirms the
-current feel works, so it is parked. The general note is source-level only.
-
-One tool-specific paragraph was also brought up to date:
-
-- `Docs/general_wxr/VD2XRAPI05.md`'s presentation paragraph now describes the
-  current built-in two-panel rig instead of the old 58-degree plane.
-
-See `DOC_DRIFT.md` for the source citations.
+  dynamic locate spaces, no drawn sync pixel. AER/SBS presentation is flat
+  per-eye quads of captured windows only; the relay is not a runtime.
+- **The sync pixel belongs to the mod, not the relay.** The relay reads `(5,5)`
+  blue/green for AER/SBS eye/format selection only.
+- **Never ship the relay in place of a device test.** One change per restart or
+  deploy; diagnostics behind `-verbose` only.
+- **`VD2XrAPI05.layout` next to the exe is the owner's rig.** Do not delete it.
+- **Build stamp first.** Line 1 logs `__DATE__ __TIME__`; check it before
+  believing any result.
+- **Ready-to-deploy builds go in `Release/`** (exe + `openxr_loader.dll`,
+  hash-verified against `bin/`, keep `run.cmd`/`README.txt` in sync). The folder
+  stays gitignored. A stale Release exe is how a fixed bug keeps looking broken.
+- **PC-input rule** (`general_wxr/PC_INPUT.md`): an XrAPI mod must not synthesise
+  Windows input to drive its game; the relay's `-forward-input` is an explicit
+  PC-side debug path and not a mod pattern.
+- **Do not relitigate shared choices** in `general_wxr/CLAUDE.md` unless asked.

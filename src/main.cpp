@@ -161,6 +161,7 @@ struct Config {
   bool flagsBeforeSuffix = false;
   bool noXr = false;
   bool noHotkeys = false;
+  bool noPointer = false;  // presentation only: never move the PC mouse or click via controllers
   int forceGraphics = 0;  // 0 auto, 1 headless, 2 D3D11
 
   // Presentation mode: D3D11 session with a projection layer for the game and
@@ -3600,6 +3601,7 @@ void PollPresentationCaptures() {
 
 // 1 = right, 2 = middle, anything else = left.
 void SendMouseButtonEx(bool down, int button) {
+  if (g_cfg.noPointer) return;
   INPUT input = {};
   input.type = INPUT_MOUSE;
   if (button == 1) {
@@ -3615,6 +3617,7 @@ void SendMouseButtonEx(bool down, int button) {
 // One wheel notch per ~90 ms while the stick is held past the threshold, so a
 // held stick scrolls at a readable rate instead of slamming to the end.
 void SendWheelFromStick(float dy) {
+  if (g_cfg.noPointer) return;
   if (std::fabs(dy) < 0.5f) return;
   static uint64_t last = 0;
   const uint64_t now = GetTickCount64();
@@ -3935,7 +3938,7 @@ void UpdateSurface(const FrameData& frame, XrPosef& pose, XrExtent2Df& size,
     POINT point = {};
     const XrVector2f& uv = hand == 0 ? leftUv : rightUv;
     if (!screenPoint(uv, point)) return;
-    SetCursorPos(point.x, point.y);
+    if (!g_cfg.noPointer) SetCursorPos(point.x, point.y);
     g_cursorSurface = surface;  // this layer draws the cursor this frame
     if (g_cfg.verbose) {
       // Once a second: the surface, the hand, the UV, the pixel we asked for and
@@ -4005,7 +4008,7 @@ void UpdateSurface(const FrameData& frame, XrPosef& pose, XrExtent2Df& size,
     g_dominantHand = hand;
     POINT point = {};
     if (screenPoint(hand == 0 ? leftUv : rightUv, point)) {
-      SetCursorPos(point.x, point.y);
+      if (!g_cfg.noPointer) SetCursorPos(point.x, point.y);
       g_cursorSurface = surface;
     }
   };
@@ -4639,6 +4642,7 @@ GSurface NearestSurface(const HandFrame& hand, float& distance,
 
   return result;
 }void UpdatePanelInteraction(const FrameData& frame, unsigned hands) {
+  if (g_cfg.noPointer) return;
   if (StereoImmersiveActive()) return;
   if (!g_panelHwnd || !IsWindow(g_panelHwnd) || !g_panelLayer.active) return;
   const PanelInteraction& state = g_panelInteraction;
@@ -4660,6 +4664,7 @@ GSurface NearestSurface(const HandFrame& hand, float& distance,
 // menu-only settings; mono immersive still gets laser/click/scroll. Stereo
 // immersive additionally hides the coding panel.
 void UpdatePlanePointer(const FrameData& frame, unsigned hands) {
+  if (g_cfg.noPointer) return;
   const bool interactive =
       (!ModFaceLocked() && !g_effectiveStereo) || g_monoImmersiveActive;
   if (!interactive || !g_mainLayer.active) return;
@@ -6972,7 +6977,6 @@ void PrintUsage() {
       "                       below 0.019 m it renders black).\n"
       "  -game-scale S        Face-locked quad size multiplier (default 1.0;\n"
       "                       >1 overscans past the edges of the HMD view).\n"
-      "                       0.019 m / 0.75 in is inside the near plane and clips).\n"
       "  -screen-fov DEG      Flat desktop plane width in degrees (default 58).\n"
       "  -panel auto|on|off   VS Code/OpenCode floating panel (default auto).\n"
       "  -panel-title TEXT    Window title substring for the panel.\n"
@@ -6989,6 +6993,9 @@ void PrintUsage() {
       "                       CPU, slightly less fresh poses; off by default.\n"
       "  -no-markers          Hide the controllers' markers, lasers, cursor\n"
       "                       and grab spheres.\n"
+      "  -no-pointer          Presentation only: controller rays never move the\n"
+      "                       PC mouse or click the captured desktop/panel. The\n"
+      "                       relay menu still opens from the tray/hotkey/chord.\n"
       "  -log PATH            Also write the console log to PATH.\n"
       "  -dump-frame PATH     Write the first composited frame that has the\n"
       "                       cursor in it as a 32-bit BMP, then continue.\n"
@@ -7074,6 +7081,8 @@ bool ParseArgs(int argc, char** argv) {
       }
     } else if (EqualsCI(arg, "-forward-input")) {
       g_cfg.forwardInput = true;
+    } else if (EqualsCI(arg, "-no-pointer")) {
+      g_cfg.noPointer = true;
     } else if (EqualsCI(arg, "-strict-parse")) {
       g_cfg.strictParse = true;
     } else if (EqualsCI(arg, "-space")) {
@@ -7292,6 +7301,9 @@ void PrintConfig() {
       g_cfg.strictParse ? "strict (Boolean.parseBoolean)"
                         : "tolerant (1/T/true = true)");
   Log("base space: %s", g_cfg.useStage ? "STAGE" : "LOCAL");
+  if (g_cfg.noPointer) {
+    Log("controller pointer: DISABLED (-no-pointer; presentation only, no PC mouse/click)");
+  }
   if (g_cfg.present) {
     Log("presentation: ON (game projection, desktop fallback monitor %d at %.2f m / %.0f deg)",
         g_cfg.monitor, g_cfg.screenDistance, g_cfg.screenFov);

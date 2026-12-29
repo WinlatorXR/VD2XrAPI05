@@ -266,6 +266,7 @@ PC, with no deploy to the headset.
 | `-tracking-only` | the pre-presentation relay, no HMD image |
 | `-no-display` | data-only relay, no HMD image - explicit request only, never automatic (tray icon: tooltip "Running VD2XrAPI in non-display mode", right-click = close-or-dismiss) |
 | `-picker` | ask which window to capture at startup (a bare launch otherwise = whole desktop, no prompt) |
+| `-no-pointer` | presentation only: controller rays never move the PC mouse or click the captured desktop/panel; the relay menu still opens from the tray icon, hotkey, or controller chord. Presentation-only runs: controller right-click on the captured Windows tray/taskbar is intentionally disabled while this flag is active (log prints `controller pointer: DISABLED`). |
 | `-low-cpu` | sleep away `xrWaitFrame`'s busy wait: ~20% of a core instead of a full one on the tracking path |
 | `-game-window TITLE` | the mod's window as the presented image, instead of the desktop |
 | `-game-distance M` / `-game-scale S` | face-locked quad too close / too small; >1 scale overscans |
