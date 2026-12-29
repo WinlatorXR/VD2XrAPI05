@@ -162,6 +162,7 @@ struct Config {
   bool noXr = false;
   bool noHotkeys = false;
   bool noPointer = false;  // block controller mouse/click/scroll into XrAPI game projection only (off by default)
+  bool analysisMode = false;  // opt-in agent tooling: frame requests/manifest, extra diagnostics
   int forceGraphics = 0;  // 0 auto, 1 headless, 2 D3D11
 
   // Presentation mode: D3D11 session with a projection layer for the game and
@@ -899,15 +900,45 @@ std::string g_dumpFramePath;  // -dump-frame: write one composited frame as BMP
 bool g_dumpedFrame = false;
 
 // On-demand frame capture for AI/agent review. A tiny per-process folder in
-// %TEMP% holds request.txt while requests are accepted and the dumped BMPs;
-// removed on clean shutdown.
+// %TEMP% holds request.txt, manifest.json and the dumped PNGs; removed on
+// clean shutdown.
+struct FrameCaptureInfo {
+  int index = 0;
+  std::string file;
+  uint64_t unixMs = 0;
+  std::string localTime;
+  int width = 0;
+  int height = 0;
+  float hmdX = 0.0f, hmdY = 0.0f, hmdZ = 0.0f;
+  float pitch = 0.0f, yaw = 0.0f, roll = 0.0f;
+  std::string buttons;
+  int modeVr = 0;
+  int mode3d = 0;
+  std::string source;
+  int64_t captureAgeMs = -1;
+};
+
+struct FrameRequest {
+  int id = 0;
+  std::string name;
+  int framesRequested = 1;
+  int intervalMs = 0;
+  int delayMs = 0;
+  int nextIndex = 1;
+  uint64_t nextMs = 0;
+  uint64_t createdMs = 0;
+  std::string state = "queued";  // queued | capturing | complete
+  std::vector<FrameCaptureInfo> frames;
+};
+
 std::string g_frameDir;
 std::string g_frameRequestPath;
-int g_frameReqId = 0;
-int g_frameReqRemaining = 0;
-int g_frameReqIndex = 0;
-int g_frameReqIntervalMs = 0;
-uint64_t g_frameReqNextMs = 0;
+std::string g_frameManifestPath;
+std::vector<FrameRequest> g_frameRequests;
+int g_frameReqActive = -1;
+int g_manifestModeVr = 0;
+int g_manifestMode3d = 0;
+char g_manifestButtons[32] = "FFFFFFFFFFFFFFFFFFF";
 uint64_t g_lastMainCaptureFrameMs = 0;
 bool g_mainCaptureStalled = false;
 ComPtr<ID3D11BlendState> g_bakeBlend;
@@ -2563,9 +2594,11 @@ bool WritePng32(const char* path, const uint8_t* pixels, int width, int height,
 }
 
 // Diagnostic: write the composited image, cursor included, so the placement can
-// be measured instead of described.
+// be measured instead of described. Written to <path>.tmp first and renamed into
+// place, so an agent never reads a half-written image.
 bool DumpLayerImage(PresentLayer& layer, uint32_t imageIndex, const char* path,
-                    bool png = false) {
+                    bool png = false, int* outWidth = nullptr,
+                    int* outHeight = nullptr) {
   if (!g_xr.d3dDevice || !g_xr.d3dContext) return false;
   if (imageIndex >= layer.images.size()) return false;
   ID3D11Texture2D* source = layer.images[imageIndex].texture;
@@ -2594,18 +2627,188 @@ bool DumpLayerImage(PresentLayer& layer, uint32_t imageIndex, const char* path,
                                   &mapped))) {
     return false;
   }
-  const bool ok =
-      png ? WritePng32(path, static_cast<const uint8_t*>(mapped.pData),
+  std::string tmpPath = std::string(path) + ".tmp";
+  const bool wrote =
+      png ? WritePng32(tmpPath.c_str(),
+                       static_cast<const uint8_t*>(mapped.pData),
                        static_cast<int>(desc.Width),
                        static_cast<int>(desc.Height),
                        static_cast<int>(mapped.RowPitch))
-          : WriteBmp32(path, static_cast<const uint8_t*>(mapped.pData),
+          : WriteBmp32(tmpPath.c_str(),
+                       static_cast<const uint8_t*>(mapped.pData),
                        static_cast<int>(desc.Width),
                        static_cast<int>(desc.Height),
                        static_cast<int>(mapped.RowPitch));
   g_xr.d3dContext->Unmap(staging.Get(), 0);
-  if (ok) Log("dump: wrote %s (%ux%u)", path, desc.Width, desc.Height);
+  bool ok = wrote;
+  if (wrote) {
+    if (!MoveFileExA(tmpPath.c_str(), path, MOVEFILE_REPLACE_EXISTING)) {
+      DeleteFileA(tmpPath.c_str());
+      ok = false;
+    }
+  } else {
+    DeleteFileA(tmpPath.c_str());
+  }
+  if (ok) {
+    if (outWidth) *outWidth = static_cast<int>(desc.Width);
+    if (outHeight) *outHeight = static_cast<int>(desc.Height);
+    Log("dump: wrote %s (%ux%u)", path, desc.Width, desc.Height);
+  }
   return ok;
+}
+
+uint64_t FrameUnixMs() {
+  FILETIME ft = {};
+  GetSystemTimeAsFileTime(&ft);
+  const uint64_t v = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) |
+                     static_cast<uint64_t>(ft.dwLowDateTime);
+  return (v - 116444736000000000ULL) / 10000ULL;
+}
+
+std::string FrameLocalTime() {
+  SYSTEMTIME st = {};
+  GetLocalTime(&st);
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "%04u-%02u-%02uT%02u:%02u:%02u.%03u",
+                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+                st.wSecond, st.wMilliseconds);
+  return std::string(buf);
+}
+
+std::string JsonEscape(const std::string& in) {
+  std::string out;
+  out.reserve(in.size() + 8);
+  for (unsigned char c : in) {
+    if (c == '\\' || c == '"') {
+      out.push_back('\\');
+      out.push_back(static_cast<char>(c));
+    } else if (c == '\n') {
+      out += "\\n";
+    } else if (c == '\r') {
+      out += "\\r";
+    } else if (c == '\t') {
+      out += "\\t";
+    } else if (c < 0x20) {
+      char b[8];
+      std::snprintf(b, sizeof(b), "\\u%04x", c);
+      out += b;
+    } else {
+      out.push_back(static_cast<char>(c));
+    }
+  }
+  return out;
+}
+
+void QuatLookDegrees(const XrQuaternionf& q, float& pitch, float& yaw,
+                     float& roll) {
+  const XrVector3f f = QuatRotate(q, {0.0f, 0.0f, -1.0f});
+  const XrVector3f r = QuatRotate(q, {1.0f, 0.0f, 0.0f});
+  pitch = std::asin(std::clamp(f.y, -1.0f, 1.0f)) * 57.29578f;
+  yaw = std::atan2(f.x, -f.z) * 57.29578f;
+  roll = 0.0f;
+  XrVector3f r0 = {-f.z, 0.0f, f.x};
+  const float rl = std::sqrt(r0.x * r0.x + r0.z * r0.z);
+  if (rl > 1e-4f) {
+    r0.x /= rl;
+    r0.z /= rl;
+    const XrVector3f u0 = {-r0.z * f.y, r0.z * f.x - r0.x * f.z,
+                           r0.x * f.y};
+    roll = std::atan2(r.x * u0.x + r.y * u0.y + r.z * u0.z,
+                      r.x * r0.x + r.z * r0.z) * 57.29578f;
+  }
+}
+
+std::string CaptureSourceName() {
+  if (g_gameMode && !g_gameIsMonitor) return "game";
+  if (g_gameIsMonitor) return "monitor";
+  return "desktop";
+}
+
+void WriteFrameManifest() {
+  if (g_frameDir.empty() || g_frameManifestPath.empty()) return;
+  const uint64_t now = FrameUnixMs();
+  std::string s;
+  char b[2048];
+  std::snprintf(b, sizeof(b),
+                "{\n"
+                "  \"pid\": %lu,\n"
+                "  \"directory\": \"%s\",\n"
+                "  \"request_file\": \"%s\",\n"
+                "  \"updated_unix_ms\": %llu,\n"
+                "  \"updated_time\": \"%s\",\n"
+                "  \"active_request\": %d,\n"
+                "  \"requests\": [\n",
+                static_cast<unsigned long>(GetCurrentProcessId()),
+                JsonEscape(g_frameDir).c_str(),
+                JsonEscape(g_frameRequestPath).c_str(),
+                static_cast<unsigned long long>(now),
+                FrameLocalTime().c_str(),
+                g_frameReqActive >= 0 ? g_frameRequests[g_frameReqActive].id
+                                      : 0);
+  s += b;
+  for (size_t i = 0; i < g_frameRequests.size(); ++i) {
+    const FrameRequest& req = g_frameRequests[i];
+    std::snprintf(
+        b, sizeof(b),
+        "    {\"id\": %d, \"name\": \"%s\", \"state\": \"%s\", "
+        "\"frames_requested\": %d, \"frames_captured\": %zu, "
+        "\"interval_ms\": %d, \"delay_ms\": %d, \"created_unix_ms\": %llu, "
+        "\"frames\": [",
+        req.id, JsonEscape(req.name).c_str(), req.state.c_str(),
+        req.framesRequested, req.frames.size(), req.intervalMs, req.delayMs,
+        static_cast<unsigned long long>(req.createdMs));
+    s += b;
+    for (size_t k = 0; k < req.frames.size(); ++k) {
+      const FrameCaptureInfo& f = req.frames[k];
+      if (k) s += ", ";
+      std::snprintf(
+          b, sizeof(b),
+          "{\"index\": %d, \"file\": \"%s\", \"unix_ms\": %llu, "
+          "\"time\": \"%s\", \"width\": %d, \"height\": %d, "
+          "\"hmd\": {\"x\": %.3f, \"y\": %.3f, \"z\": %.3f}, "
+          "\"look\": {\"pitch\": %.1f, \"yaw\": %.1f, \"roll\": %.1f}, "
+          "\"buttons\": \"%s\", \"mode_vr\": %d, \"mode_3d\": %d, "
+          "\"source\": \"%s\", \"capture_age_ms\": %lld}",
+          f.index, JsonEscape(f.file).c_str(),
+          static_cast<unsigned long long>(f.unixMs), f.localTime.c_str(),
+          f.width, f.height, f.hmdX, f.hmdY, f.hmdZ, f.pitch, f.yaw, f.roll,
+          JsonEscape(f.buttons).c_str(), f.modeVr, f.mode3d, f.source.c_str(),
+          static_cast<long long>(f.captureAgeMs));
+      s += b;
+    }
+    s += "]}";
+    if (i + 1 < g_frameRequests.size()) s += ",";
+    s += "\n";
+  }
+  s += "  ]\n}\n";
+
+  const std::string tmp = g_frameManifestPath + ".tmp";
+  FILE* file = nullptr;
+  if (fopen_s(&file, tmp.c_str(), "wb") != 0 || !file) return;
+  const bool wrote = fwrite(s.data(), 1, s.size(), file) == s.size();
+  fclose(file);
+  if (!wrote ||
+      !MoveFileExA(tmp.c_str(), g_frameManifestPath.c_str(),
+                   MOVEFILE_REPLACE_EXISTING)) {
+    DeleteFileA(tmp.c_str());
+  }
+}
+
+void StartNextFrameRequest(uint64_t now) {
+  if (g_frameReqActive >= 0) return;
+  for (size_t i = 0; i < g_frameRequests.size(); ++i) {
+    FrameRequest& req = g_frameRequests[i];
+    if (req.state != "queued") continue;
+    req.state = "capturing";
+    req.nextMs = now + static_cast<uint64_t>(req.delayMs);
+    g_frameReqActive = static_cast<int>(i);
+    Log("frames: request %d (%s) started -> %d frame(s), interval=%d ms, "
+        "delay=%d ms",
+        req.id, req.name.c_str(), req.framesRequested, req.intervalMs,
+        req.delayMs);
+    WriteFrameManifest();
+    return;
+  }
 }
 
 void InitFrameRequests() {
@@ -2618,13 +2821,17 @@ void InitFrameRequests() {
   g_frameDir = base + "VD2XrAPI05_" + std::to_string(GetCurrentProcessId());
   CreateDirectoryA(g_frameDir.c_str(), nullptr);
   g_frameRequestPath = g_frameDir + "\\request.txt";
-  Log("frames: write %s (frames=N interval_ms=M delay_ms=D) to dump PNGs to "
-      "%s; the folder is removed on exit",
-      g_frameRequestPath.c_str(), g_frameDir.c_str());
+  g_frameManifestPath = g_frameDir + "\\manifest.json";
+  Log("frames: write %s (frames=N interval_ms=M delay_ms=D name=ID) to dump "
+      "PNGs to %s; manifest %s; folder removed on exit",
+      g_frameRequestPath.c_str(), g_frameDir.c_str(),
+      g_frameManifestPath.c_str());
+  WriteFrameManifest();
 }
 
-// Poll a request file in the frame folder. The file is removed once read, and
-// the requested number of main-layer frames is written as frame_<req>_<n>.bmp.
+// Poll a request file in the frame folder. Requests queue: a new request made
+// while another is capturing waits its turn. The request file is removed once
+// read; each dumped frame is appended to manifest.json (written atomically).
 void PollFrameRequest() {
   static uint64_t lastPoll = 0;
   const uint64_t now = GetTickCount64();
@@ -2646,6 +2853,10 @@ void PollFrameRequest() {
   int frames = 1;
   int intervalMs = 0;
   int delayMs = 0;
+  int durationMs = 0;
+  int fps = 0;
+  bool framesGiven = false;
+  std::string rawName;
   char* ctx = nullptr;
   for (char* line = strtok_s(buf, "\r\n", &ctx); line;
        line = strtok_s(nullptr, "\r\n", &ctx)) {
@@ -2659,26 +2870,51 @@ void PollFrameRequest() {
     while (ke > key && (ke[-1] == ' ' || ke[-1] == '\t')) *--ke = 0;
     while (*val == ' ' || *val == '\t') ++val;
     const int v = atoi(val);
-    if (EqualsCI(key, "frames") || EqualsCI(key, "count")) frames = v;
-    else if (EqualsCI(key, "interval_ms") ||
-             EqualsCI(key, "interval")) intervalMs = v;
-    else if (EqualsCI(key, "delay_ms") || EqualsCI(key, "delay")) delayMs = v;
+    if (EqualsCI(key, "frames") || EqualsCI(key, "count")) {
+      frames = v;
+      framesGiven = true;
+    } else if (EqualsCI(key, "interval_ms") ||
+               EqualsCI(key, "interval")) {
+      intervalMs = v;
+    } else if (EqualsCI(key, "delay_ms") || EqualsCI(key, "delay")) {
+      delayMs = v;
+    } else if (EqualsCI(key, "duration_ms")) {
+      durationMs = v;
+    } else if (EqualsCI(key, "fps")) {
+      fps = v;
+    } else if (EqualsCI(key, "name")) {
+      rawName = val;
+    }
   }
   DeleteFileA(g_frameRequestPath.c_str());
-  if (g_frameReqRemaining > 0) {
-    Log("frames: request %d cancelled by new request (%d frame(s) left)",
-        g_frameReqId, g_frameReqRemaining);
+  if (!framesGiven && durationMs > 0 && fps > 0) {
+    frames = std::max(1, (durationMs * fps + 999) / 1000);
+    intervalMs = std::max(1, 1000 / fps);
   }
   frames = std::clamp(frames, 1, 1000);
   intervalMs = std::clamp(intervalMs, 0, 60000);
   delayMs = std::clamp(delayMs, 0, 60000);
-  g_frameReqId++;
-  g_frameReqIndex = 0;
-  g_frameReqRemaining = frames;
-  g_frameReqIntervalMs = intervalMs;
-  g_frameReqNextMs = now + static_cast<uint64_t>(delayMs);
-  Log("frames: request %d -> %d frame(s), interval=%d ms, delay=%d ms -> %s",
-      g_frameReqId, frames, intervalMs, delayMs, g_frameDir.c_str());
+  std::string name;
+  for (unsigned char c : rawName) {
+    if (name.size() >= 32) break;
+    if (std::isalnum(c) || c == '_' || c == '-' || c == '.') {
+      name.push_back(static_cast<char>(c));
+    }
+  }
+  FrameRequest req;
+  req.id = static_cast<int>(g_frameRequests.size()) + 1;
+  req.name = name.empty() ? ("request_" + std::to_string(req.id)) : name;
+  req.framesRequested = frames;
+  req.intervalMs = intervalMs;
+  req.delayMs = delayMs;
+  req.createdMs = FrameUnixMs();
+  req.state = "queued";
+  g_frameRequests.push_back(req);
+  Log("frames: request %d (%s) queued -> %d frame(s), interval=%d ms, "
+      "delay=%d ms",
+      req.id, req.name.c_str(), frames, intervalMs, delayMs);
+  WriteFrameManifest();
+  StartNextFrameRequest(now);
 }
 
 void CleanupFrameRequests() {
@@ -2703,7 +2939,9 @@ void CleanupFrameRequests() {
   }
   g_frameDir.clear();
   g_frameRequestPath.clear();
-  g_frameReqRemaining = 0;
+  g_frameManifestPath.clear();
+  g_frameRequests.clear();
+  g_frameReqActive = -1;
 }
 
 bool AcquireBlitRelease(PresentLayer& layer, GrabSurface cursorSurface =
@@ -2755,29 +2993,63 @@ bool AcquireBlitRelease(PresentLayer& layer, GrabSurface cursorSurface =
     g_dumpedFrame = DumpLayerImage(layer, imageIndex, g_dumpFramePath.c_str());
   }
 
-  // On-demand frame request: one or a series of main-layer frames.
-  if (g_frameReqRemaining > 0 && &layer == &g_mainLayer &&
-      GetTickCount64() >= g_frameReqNextMs && !g_frameDir.empty()) {
-    char path[MAX_PATH + 64];
-    _snprintf_s(path, sizeof(path), _TRUNCATE, "%s\\frame_%d_%03d.png",
-                g_frameDir.c_str(), g_frameReqId, g_frameReqIndex + 1);
-    if (DumpLayerImage(layer, imageIndex, path, true)) {
-      ++g_frameReqIndex;
-      --g_frameReqRemaining;
-      g_frameReqNextMs =
-          GetTickCount64() + static_cast<uint64_t>(g_frameReqIntervalMs);
-      if (g_frameReqRemaining == 0) {
-        Log("frames: request %d complete (%d frame(s) in %s)", g_frameReqId,
-            g_frameReqIndex, g_frameDir.c_str());
+  // On-demand frame request: one or a series of main-layer frames, queued.
+  if (g_cfg.analysisMode && g_frameReqActive >= 0 &&
+      &layer == &g_mainLayer && !g_frameDir.empty() &&
+      g_frameReqActive < static_cast<int>(g_frameRequests.size())) {
+    FrameRequest& req = g_frameRequests[g_frameReqActive];
+    const uint64_t now = GetTickCount64();
+    if (req.state == "capturing" && now >= req.nextMs) {
+      char fname[MAX_PATH] = {0};
+      _snprintf_s(fname, sizeof(fname), _TRUNCATE, "%s_r%d_%03d.png",
+                  req.name.c_str(), req.id, req.nextIndex);
+      const std::string path = g_frameDir + "\\" + fname;
+      int captureW = 0, captureH = 0;
+      if (DumpLayerImage(layer, imageIndex, path.c_str(), true, &captureW,
+                         &captureH)) {
+        FrameCaptureInfo info;
+        info.index = req.nextIndex;
+        info.file = fname;
+        info.unixMs = FrameUnixMs();
+        info.localTime = FrameLocalTime();
+        info.width = captureW;
+        info.height = captureH;
+        info.hmdX = g_currentHmdPose.position.x;
+        info.hmdY = g_currentHmdPose.position.y;
+        info.hmdZ = g_currentHmdPose.position.z;
+        QuatLookDegrees(g_currentHmdPose.orientation, info.pitch, info.yaw,
+                        info.roll);
+        info.buttons = g_manifestButtons;
+        info.modeVr = g_manifestModeVr;
+        info.mode3d = g_manifestMode3d;
+        info.source = CaptureSourceName();
+        info.captureAgeMs =
+            g_lastMainCaptureFrameMs
+                ? static_cast<int64_t>(now - g_lastMainCaptureFrameMs)
+                : -1;
+        req.frames.push_back(info);
+        ++req.nextIndex;
+        if (static_cast<int>(req.frames.size()) >= req.framesRequested) {
+          req.state = "complete";
+          Log("frames: request %d (%s) complete (%d frame(s) in %s)",
+              req.id, req.name.c_str(), req.framesRequested,
+              g_frameDir.c_str());
+          g_frameReqActive = -1;
+          WriteFrameManifest();
+          StartNextFrameRequest(GetTickCount64());
+        } else {
+          req.nextMs =
+              GetTickCount64() + static_cast<uint64_t>(req.intervalMs);
+          WriteFrameManifest();
+        }
+      } else {
+        static uint64_t lastFailLog = 0;
+        if (now - lastFailLog > 1000) {
+          lastFailLog = now;
+          Log("frames: request %d dump failed (retrying)", req.id);
+        }
+        req.nextMs = now + 100;
       }
-    } else {
-      static uint64_t lastFailLog = 0;
-      const uint64_t now = GetTickCount64();
-      if (now - lastFailLog > 1000) {
-        lastFailLog = now;
-        Log("frames: request %d dump failed (keeping request)", g_frameReqId);
-      }
-      g_frameReqNextMs = now + 100;
     }
   }
 
@@ -6467,6 +6739,10 @@ void UpdateStatus(const FrameData& frame, const wxr::Packet& packet) {
   g_statusHmd.y = packet.axes[wxr::AX_HMD_Y];
   g_statusHmd.z = packet.axes[wxr::AX_HMD_Z];
   g_statusHmdValid = frame.hmdValid || g_lastHmd.valid;
+  g_manifestModeVr = g_lastModeVr;
+  g_manifestMode3d = g_lastMode3d;
+  const int buttonChars =
+      std::min(wxr::kButtonCount, static_cast<int>(sizeof(g_manifestButtons) - 1));
 
   for (int i = 0; i < wxr::kButtonCount; ++i) {
     if (packet.buttons[i] && !g_prevButtons[i]) {
@@ -6474,7 +6750,9 @@ void UpdateStatus(const FrameData& frame, const wxr::Packet& packet) {
       VLog("button pressed: %s", g_lastButton.c_str());
     }
     g_prevButtons[i] = packet.buttons[i];
+    if (i < buttonChars) g_manifestButtons[i] = packet.buttons[i] ? 'T' : 'F';
   }
+  g_manifestButtons[buttonChars] = 0;
 }
 
 void PrintStatsIfDue() {
@@ -7096,7 +7374,7 @@ void MainLoop() {
     }
 
     if (g_cfg.present) {
-      PollFrameRequest();
+      if (g_cfg.analysisMode) PollFrameRequest();
       // Capture polling (and any swapchain rebuild it triggers) runs before the
       // frame begins: touching swapchains between xrBeginFrame and xrEndFrame
       // can wedge the compositor.
@@ -7325,6 +7603,9 @@ void PrintUsage() {
       "  -no-pointer          Presentation/UI-safe: block controller mouse/click/\n"
       "                       scroll only on an XrAPI game projection. The relay\n"
       "                       menu, editor panel and desktop/tray UI still work.\n"
+      "  -analysisMode [1|0]  Opt-in agent tooling (default off): enables the\n"
+      "                       on-demand frame request folder/manifest in %%TEMP%%\n"
+      "                       and analysis diagnostics.\n"
       "  -log PATH            Also write the console log to PATH.\n"
       "  -dump-frame PATH     Write the first composited frame that has the\n"
       "                       cursor in it as a 32-bit BMP, then continue.\n"
@@ -7353,6 +7634,19 @@ bool ParseArgs(int argc, char** argv) {
     if (index + 1 >= argc) return false;
     out = argv[++index];
     return true;
+  };
+  auto boolValue = [](const std::string& v, bool& out) {
+    if (v == "1" || EqualsCI(v, "true") || EqualsCI(v, "on") ||
+        EqualsCI(v, "yes")) {
+      out = true;
+      return true;
+    }
+    if (v == "0" || EqualsCI(v, "false") || EqualsCI(v, "off") ||
+        EqualsCI(v, "no")) {
+      out = false;
+      return true;
+    }
+    return false;
   };
 
   for (int i = 1; i < argc; ++i) {
@@ -7412,6 +7706,31 @@ bool ParseArgs(int argc, char** argv) {
       g_cfg.forwardInput = true;
     } else if (EqualsCI(arg, "-no-pointer")) {
       g_cfg.noPointer = true;
+    } else if (EqualsCI(arg, "-analysisMode") ||
+               EqualsCI(arg, "-analysis-mode")) {
+      bool on = true;
+      if (i + 1 < argc) {
+        const std::string next = argv[i + 1];
+        bool parsed = false;
+        if (boolValue(next, parsed)) {
+          on = parsed;
+          ++i;
+        } else if (!next.empty() && next[0] != '-' &&
+                   !next.empty() && next[0] != '/') {
+          Log("bad -analysisMode value '%s' (use 1/0/true/false)", next.c_str());
+          return false;
+        }
+      }
+      g_cfg.analysisMode = on;
+    } else if (arg.size() > 14 &&
+               _strnicmp(arg.c_str(), "-analysisMode=", 14) == 0) {
+      const std::string val = arg.substr(14);
+      bool on = false;
+      if (!boolValue(val, on)) {
+        Log("bad -analysisMode value '%s' (use 1/0/true/false)", val.c_str());
+        return false;
+      }
+      g_cfg.analysisMode = on;
     } else if (EqualsCI(arg, "-strict-parse")) {
       g_cfg.strictParse = true;
     } else if (EqualsCI(arg, "-space")) {
@@ -7630,6 +7949,9 @@ void PrintConfig() {
       g_cfg.strictParse ? "strict (Boolean.parseBoolean)"
                         : "tolerant (1/T/true = true)");
   Log("base space: %s", g_cfg.useStage ? "STAGE" : "LOCAL");
+  Log("analysis mode: %s (-analysisMode; frame requests/manifest %s)",
+      g_cfg.analysisMode ? "ON" : "off",
+      g_cfg.analysisMode ? "enabled" : "disabled");
   if (g_cfg.noPointer) {
     Log("controller pointer: game-only (-no-pointer; game projection blocked, relay UI/desktop/tray still interactive)");
   }
@@ -9257,7 +9579,11 @@ int main(int argc, char** argv) {
   // display tick and the loop drops to half rate.
   if (g_cfg.lowCpu) timeBeginPeriod(1);
 
-  InitFrameRequests();
+  if (g_cfg.analysisMode) {
+    InitFrameRequests();
+  } else {
+    Log("frames: request capture disabled (enable with -analysisMode)");
+  }
   PrintConfig();
 
   if (!wxr::UdpGlobalInit()) {
