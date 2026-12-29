@@ -232,7 +232,7 @@ window-picker prompt (`-picker` opts back into the startup prompt).
 | `-focus-panel` | off | Bring the panel window forward at startup. |
 | `-no-markers` | off | Hide every sprite: controller markers, lasers, the drawn cursor, the grab spheres and the grab debug frame. |
 | `-no-pointer` | off | Only blocks controller mouse movement, clicks and scroll relayed into an **XrAPI game projection** (a captured game window, or a monitor explicitly chosen as game projection). The relay menu, editor panel, whole-desktop capture and Windows tray/notification UI keep working, in flat and VR modes. When a captured game window closes and the relay falls back to the monitor, that desktop fallback is interactive again unless `-game-monitor`/`-game-window monitor` was explicit. Log line `controller pointer: game-only (-no-pointer...)` confirms it is active. |
-| `-analysisMode [1\|0]` | off | Opt-in agent tooling. Enables the per-process `%TEMP%\VD2XrAPI05_<pid>` folder with `request.txt` (queueable frame requests: `frames=N interval_ms=M delay_ms=D name=ID`, or `duration_ms`/`fps`), atomic PNG dumps, and an atomically written `manifest.json` with per-frame metadata (time, HMD position, pitch/yaw/roll, buttons, MODE_VR/3D, capture source/age). Requests are queued and can be made at any time while presentation is on; the folder is removed on clean exit. Off by default so normal use pays no polling/manifest cost. |
+| `-analysisMode [1\|0]` | off | Opt-in agent tooling. Enables the per-process `%TEMP%\VD2XrAPI05_<pid>` folder with `request.txt` (queueable frame requests with `frames`, `interval_ms`, `delay_ms`, `duration_ms`, `fps`, `name`, `source`, `timeout_ms`), atomic PNG dumps, atomic `manifest.json`, once-a-second `status.json`, `events.jsonl`, and automatic capture-stall evidence. Requests queue and time out instead of wedging; the folder is removed on clean exit and stale folders from dead PIDs are cleaned on start. Off by default: no temp folder, no polling, no status/event files. See 5.4. |
 | `-outlines` | off | Bake a 2 px white border into each captured panel image. |
 | `-no-outlines` | — | Explicit off, for scripts that share a command line. |
 | `-capture-gamma G` | `1.28` | Darken captures to offset the compositor's midtone lift (0.5-3.0). Sprites and the floor are unaffected. |
@@ -422,6 +422,60 @@ chooses flat or immersive; a mod cannot force immersive mode.
 The sync pixel is only used for eye selection/format fallback. The relay does
 not do red-channel frame sync, per-eye projection, reprojection, or lens
 correction; AER/SBS are deliberately flat per-eye quads.
+
+### 5.4 Agent tooling (`-analysisMode`)
+
+`-analysisMode` is **off by default** so normal PCVR play pays no frame-request
+polling, manifest writes, event log or per-second status JSON. It accepts
+`-analysisMode`, `-analysisMode 1`, `-analysisMode=1`, `-analysisMode true` and
+the matching `0`/`false` forms. Start the relay with `-analysisMode 1` when an
+agent needs frames and diagnostics.
+
+Everything lives in `%TEMP%\VD2XrAPI05_<pid>\`:
+
+| File | Purpose |
+|---|---|
+| `request.txt` | Drop a request file to capture frames. The relay polls it every 100 ms and deletes it after reading. Requests **queue**: a request made while another is capturing waits its turn. |
+| `manifest.json` | Atomically rewritten (`manifest.json.tmp` then rename) on queue, start, each captured frame, completion and timeout. Lists every request with state `queued`/`capturing`/`complete`/`timeout`, counts, timings, `timeout_ms`, `source` and per-frame metadata. |
+| `<name>_r<id>_<nnn>.png` | Atomic PNG of the requested layer (`.tmp` then rename), so a reader never sees a partial image. |
+| `status.json` | Atomic once-a-second relay snapshot: state, pps, HMD position and look pitch/yaw/roll, buttons, last button, mod-reported MODE_VR/MODE_3D/FOV/haptics, relay VR/stereo flags, last InputAPI message, capture layers (source, size, frame age, stalled), frame-queue counts and controller hands (pose, trigger/squeeze, sticks, buttons). |
+| `events.jsonl` | Append-only JSON Lines event stream: `analysis_started`, `request_queued`/`request_started`/`request_complete`/`request_timeout`, `button_down`/`button_up`, `input_api`, `mode_change`, `vr_mode_change`, `capture_attached`/`capture_fallback`, `panel_closed`/`panel_reopened`, `capture_stalled`/`capture_resumed`, `capture_stall_evidence`. |
+| `stall_NN.png` + `stall_NN.json` | Automatic capture-stall evidence: when WGC stops delivering a new main-layer frame for 3 s, the relay saves the currently presented main-layer image and a sidecar with elapsed stall time, HMD/look, buttons, modes and capture state. One snapshot per stall episode. |
+
+`request.txt` is `key=value` lines (case-insensitive keys):
+
+| Key | Meaning |
+|---|---|
+| `frames=N` (or `count=N`) | Number of frames to capture, clamped 1..1000. Default 1. |
+| `interval_ms=M` (or `interval=M`) | Delay between captured frames, clamped 0..60000. Default 0. |
+| `delay_ms=D` (or `delay=D`) | Wait before the first frame, clamped 0..60000. |
+| `duration_ms=T` (or `duration=T`) | If `frames` is absent, capture for `T` ms at `fps` (default `fps=10`). |
+| `fps=F` | Sets `interval_ms = 1000/F` when `interval_ms` is not given explicitly. |
+| `name=ID` | Basename for the PNGs (alphanumeric `_ - .`, max 32 chars). Default `request_<id>`. |
+| `source=main\|panel\|menu` | Which presented layer to capture (default `main`: the game window, monitor or desktop capture). |
+| `timeout_ms=T` (or `timeout=T`) | Fail the request as `timeout` after `T` ms (min 0, max 3600000). Default auto: `delay_ms + 10 s + (frames-1)*interval_ms`. A timed-out request does not block the queue. |
+
+Example request:
+
+```
+frames=3
+interval_ms=200
+delay_ms=100
+name=pointer_test
+source=main
+```
+
+Per-frame manifest metadata includes the file name, local time and `unix_ms`,
+image width/height, HMD `x/y/z`, look `pitch/yaw/roll` in degrees, the 19-button
+string, mod `mode_vr`/`mode_3d`, capture `source` and `capture_age_ms` (age of
+the WGC frame when the composited image was captured, or `-1`).
+
+Lifecycle: the folder is created only when `-analysisMode` is on and is removed
+on clean shutdown. A force-killed relay leaves it behind; the next
+`-analysisMode` start removes `VD2XrAPI05_<pid>` folders whose PID is no longer
+running. `-no-xr -analysisMode 1` creates the folder, `status.json` and
+`events.jsonl` for port/InputAPI diagnostics, but frame requests need a live
+presented VR session.
 
 ---
 
@@ -756,10 +810,19 @@ That is a Windows limitation, not an XrAPI one.
 ```
 
 Expected: 0.4 = 32 tokens, 0.5 = 41 tokens, `order PASS`, `precision PASS`,
-`legacy tail: ... PASS`, `input parsing: PASS`, `selftest: PASS`. The self-test
-also checks that the default 0.5 suffix is before the flag token, that
-`-flags-before-suffix` produces the opposite order, and that `HMD_SYNC` has no
-decimal point.
+`legacy tail: ... PASS`, `input parsing: PASS`, `frame request parsing: PASS`,
+`selftest: PASS`. The self-test also checks that the default 0.5 suffix is
+before the flag token, that `-flags-before-suffix` produces the opposite order,
+and that `HMD_SYNC` has no decimal point.
+
+If `-analysisMode` is enabled, `test\test_analysis_mode.ps1` runs the relay with
+`-no-xr` and checks the default-off guarantee, temp folder/manifest/status/event
+files, JSON validity, 7278 mode reflection, InputAPI events and stale-folder
+cleanup without needing a headset:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\test\test_analysis_mode.ps1
+```
 
 ### 11.2 Runtime and ports
 

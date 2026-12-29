@@ -924,10 +924,13 @@ struct FrameRequest {
   int framesRequested = 1;
   int intervalMs = 0;
   int delayMs = 0;
+  std::string source = "main";  // requested layer: main | panel | menu
   int nextIndex = 1;
   uint64_t nextMs = 0;
   uint64_t createdMs = 0;
-  std::string state = "queued";  // queued | capturing | complete
+  uint64_t startedMs = 0;
+  int timeoutMs = 0;  // 0 = delay + 10 s + frame intervals
+  std::string state = "queued";  // queued | capturing | complete | timeout
   std::vector<FrameCaptureInfo> frames;
 };
 
@@ -941,6 +944,15 @@ int g_manifestMode3d = 0;
 char g_manifestButtons[32] = "FFFFFFFFFFFFFFFFFFF";
 uint64_t g_lastMainCaptureFrameMs = 0;
 bool g_mainCaptureStalled = false;
+std::string g_analysisStatusPath;
+std::string g_analysisEventsPath;
+uint64_t g_analysisLastStatusMs = 0;
+bool g_analysisStatusLogged = false;
+uint32_t g_lastPps = 0;
+int g_stallEvidenceCount = 0;
+bool g_stallEvidencePending = false;
+uint64_t g_stallEvidenceSinceMs = 0;
+uint64_t g_stallEvidenceRequestMs = 0;
 ComPtr<ID3D11BlendState> g_bakeBlend;
 GrabSurface g_leftGrab = GrabSurface::None;
 GrabSurface g_rightGrab = GrabSurface::None;
@@ -2724,6 +2736,34 @@ std::string CaptureSourceName() {
   return "desktop";
 }
 
+std::string LayerSourceName(const PresentLayer& layer) {
+  if (&layer == &g_panelLayer) return "panel";
+  if (&layer == &g_menuLayer) return "menu";
+  if (&layer == &g_mainLayer) return CaptureSourceName();
+  return "other";
+}
+
+void AnalysisEvent(const char* event, const std::string& fields = "") {
+  if (!g_cfg.analysisMode || g_analysisEventsPath.empty()) return;
+  std::string line = "{\"unix_ms\": ";
+  line += std::to_string(FrameUnixMs());
+  line += ", \"time\": \"";
+  line += FrameLocalTime();
+  line += "\", \"event\": \"";
+  line += JsonEscape(event);
+  line += "\"";
+  if (!fields.empty()) {
+    line += ", ";
+    line += fields;
+  }
+  line += "}\n";
+  FILE* f = nullptr;
+  if (fopen_s(&f, g_analysisEventsPath.c_str(), "ab") == 0 && f) {
+    fwrite(line.data(), 1, line.size(), f);
+    fclose(f);
+  }
+}
+
 void WriteFrameManifest() {
   if (g_frameDir.empty() || g_frameManifestPath.empty()) return;
   const uint64_t now = FrameUnixMs();
@@ -2752,10 +2792,11 @@ void WriteFrameManifest() {
         b, sizeof(b),
         "    {\"id\": %d, \"name\": \"%s\", \"state\": \"%s\", "
         "\"frames_requested\": %d, \"frames_captured\": %zu, "
-        "\"interval_ms\": %d, \"delay_ms\": %d, \"created_unix_ms\": %llu, "
-        "\"frames\": [",
+        "\"interval_ms\": %d, \"delay_ms\": %d, \"timeout_ms\": %d, "
+        "\"source\": \"%s\", \"created_unix_ms\": %llu, \"frames\": [",
         req.id, JsonEscape(req.name).c_str(), req.state.c_str(),
         req.framesRequested, req.frames.size(), req.intervalMs, req.delayMs,
+        req.timeoutMs, JsonEscape(req.source).c_str(),
         static_cast<unsigned long long>(req.createdMs));
     s += b;
     for (size_t k = 0; k < req.frames.size(); ++k) {
@@ -2800,15 +2841,73 @@ void StartNextFrameRequest(uint64_t now) {
     FrameRequest& req = g_frameRequests[i];
     if (req.state != "queued") continue;
     req.state = "capturing";
+    req.startedMs = now;
     req.nextMs = now + static_cast<uint64_t>(req.delayMs);
     g_frameReqActive = static_cast<int>(i);
     Log("frames: request %d (%s) started -> %d frame(s), interval=%d ms, "
-        "delay=%d ms",
+        "delay=%d ms source=%s",
         req.id, req.name.c_str(), req.framesRequested, req.intervalMs,
-        req.delayMs);
+        req.delayMs, req.source.c_str());
+    AnalysisEvent("request_started",
+                  "\"id\": " + std::to_string(req.id) + ", \"name\": \"" +
+                      JsonEscape(req.name) + "\", \"source\": \"" +
+                      JsonEscape(req.source) + "\", \"frames\": " +
+                      std::to_string(req.framesRequested) +
+                      ", \"interval_ms\": " + std::to_string(req.intervalMs));
     WriteFrameManifest();
     return;
   }
+}
+
+void CleanupStaleAnalysisDirs(const std::string& tempBase) {
+  WIN32_FIND_DATAA fd = {};
+  const std::string pattern = tempBase + "VD2XrAPI05_*";
+  HANDLE h = FindFirstFileA(pattern.c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  int removed = 0;
+  const DWORD self = GetCurrentProcessId();
+  do {
+    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+    const std::string name = fd.cFileName;
+    const std::string prefix = "VD2XrAPI05_";
+    if (name.rfind(prefix, 0) != 0) continue;
+    const std::string suffix = name.substr(prefix.size());
+    if (suffix.empty()) continue;
+    bool numeric = true;
+    for (unsigned char c : suffix) {
+      if (!std::isdigit(c)) {
+        numeric = false;
+        break;
+      }
+    }
+    if (!numeric) continue;
+    const DWORD otherPid = static_cast<DWORD>(strtoul(suffix.c_str(), nullptr, 10));
+    if (otherPid == 0 || otherPid == self) continue;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, otherPid);
+    if (proc) {
+      CloseHandle(proc);
+      continue;  // another live relay owns it
+    }
+    const std::string dir = tempBase + name;
+    const std::string files = dir + "\\*";
+    WIN32_FIND_DATAA f = {};
+    HANDLE fh = FindFirstFileA(files.c_str(), &f);
+    if (fh != INVALID_HANDLE_VALUE) {
+      do {
+        if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        const std::string p = dir + "\\" + f.cFileName;
+        DeleteFileA(p.c_str());
+      } while (FindNextFileA(fh, &f));
+      FindClose(fh);
+    }
+    if (RemoveDirectoryA(dir.c_str())) {
+      ++removed;
+      Log("analysis: removed stale folder %s (pid %lu no longer running)", dir.c_str(),
+          static_cast<unsigned long>(otherPid));
+    }
+  } while (FindNextFileA(h, &fd));
+  FindClose(h);
+  if (removed) Log("analysis: cleaned %d stale folder(s)", removed);
 }
 
 void InitFrameRequests() {
@@ -2818,15 +2917,129 @@ void InitFrameRequests() {
   if (n > 0 && n < MAX_PATH) base.assign(temp, n);
   if (base.empty()) base = ".";
   if (base.back() != '\\' && base.back() != '/') base += '\\';
+  CleanupStaleAnalysisDirs(base);
   g_frameDir = base + "VD2XrAPI05_" + std::to_string(GetCurrentProcessId());
   CreateDirectoryA(g_frameDir.c_str(), nullptr);
   g_frameRequestPath = g_frameDir + "\\request.txt";
   g_frameManifestPath = g_frameDir + "\\manifest.json";
-  Log("frames: write %s (frames=N interval_ms=M delay_ms=D name=ID) to dump "
-      "PNGs to %s; manifest %s; folder removed on exit",
+  g_analysisStatusPath = g_frameDir + "\\status.json";
+  g_analysisEventsPath = g_frameDir + "\\events.jsonl";
+  Log("frames: write %s (frames=N interval_ms=M delay_ms=D name=ID "
+      "source=main|panel|menu) to dump PNGs to %s; manifest %s; folder "
+      "removed on exit",
       g_frameRequestPath.c_str(), g_frameDir.c_str(),
       g_frameManifestPath.c_str());
+  AnalysisEvent("analysis_started", "\"pid\": " +
+                                        std::to_string(GetCurrentProcessId()));
   WriteFrameManifest();
+}
+
+// Parse a request.txt body into a FrameRequest (id/state/timestamps filled by
+// the caller). Returns false when no recognised key was present.
+bool ParseFrameRequestText(const std::string& text, FrameRequest* out) {
+  int frames = 1;
+  int intervalMs = 0;
+  int delayMs = 0;
+  int durationMs = 0;
+  int fps = 0;
+  int timeoutMs = 0;
+  bool framesGiven = false;
+  bool intervalGiven = false;
+  bool fpsGiven = false;
+  bool durationGiven = false;
+  bool recognized = false;
+  std::string rawName;
+  std::string rawSource;
+
+  std::vector<char> buf(text.begin(), text.end());
+  buf.push_back('\0');
+  char* ctx = nullptr;
+  for (char* line = strtok_s(buf.data(), "\r\n", &ctx); line;
+       line = strtok_s(nullptr, "\r\n", &ctx)) {
+    while (*line == ' ' || *line == '\t') ++line;
+    char* eq = strchr(line, '=');
+    if (!eq) continue;
+    *eq = 0;
+    char* key = line;
+    char* val = eq + 1;
+    char* ke = key + strlen(key);
+    while (ke > key && (ke[-1] == ' ' || ke[-1] == '\t')) *--ke = 0;
+    while (*val == ' ' || *val == '\t') ++val;
+    const int v = atoi(val);
+    if (EqualsCI(key, "frames") || EqualsCI(key, "count")) {
+      frames = v;
+      framesGiven = true;
+      recognized = true;
+    } else if (EqualsCI(key, "interval_ms") ||
+               EqualsCI(key, "interval")) {
+      intervalMs = v;
+      intervalGiven = true;
+      recognized = true;
+    } else if (EqualsCI(key, "delay_ms") || EqualsCI(key, "delay")) {
+      delayMs = v;
+      recognized = true;
+    } else if (EqualsCI(key, "duration_ms") ||
+               EqualsCI(key, "duration")) {
+      durationMs = v;
+      durationGiven = true;
+      recognized = true;
+    } else if (EqualsCI(key, "fps")) {
+      fps = v;
+      fpsGiven = true;
+      recognized = true;
+    } else if (EqualsCI(key, "timeout_ms") ||
+               EqualsCI(key, "timeout")) {
+      timeoutMs = v;
+      recognized = true;
+    } else if (EqualsCI(key, "name")) {
+      rawName = val;
+      recognized = true;
+    } else if (EqualsCI(key, "source")) {
+      rawSource = val;
+      while (!rawSource.empty() &&
+             (rawSource.back() == ' ' || rawSource.back() == '\t')) {
+        rawSource.pop_back();
+      }
+      recognized = true;
+    }
+  }
+  if (!recognized) return false;
+
+  // duration_ms implies fps=10 when fps was not given; an effective fps
+  // implies interval_ms when interval was not given explicitly.
+  bool fpsEffective = fpsGiven;
+  if (!framesGiven && durationGiven && durationMs > 0) {
+    if (!fpsGiven) {
+      fps = 10;
+      fpsEffective = true;
+    }
+    if (fps > 0) {
+      frames = std::max(1, (durationMs * fps + 999) / 1000);
+    }
+  }
+  if (fpsEffective && fps > 0 && !intervalGiven) {
+    intervalMs = std::max(1, 1000 / fps);
+  }
+
+  FrameRequest req;
+  req.framesRequested = std::clamp(frames, 1, 1000);
+  req.intervalMs = std::clamp(intervalMs, 0, 60000);
+  req.delayMs = std::clamp(delayMs, 0, 60000);
+  req.timeoutMs = std::clamp(timeoutMs, 0, 3600000);
+  req.state = "queued";
+  if (EqualsCI(rawSource, "panel")) req.source = "panel";
+  else if (EqualsCI(rawSource, "menu")) req.source = "menu";
+  else req.source = "main";
+  std::string name;
+  for (unsigned char c : rawName) {
+    if (name.size() >= 32) break;
+    if (std::isalnum(c) || c == '_' || c == '-' || c == '.') {
+      name.push_back(static_cast<char>(c));
+    }
+  }
+  req.name = name;
+  if (out) *out = req;
+  return true;
 }
 
 // Poll a request file in the frame folder. Requests queue: a new request made
@@ -2835,6 +3048,45 @@ void InitFrameRequests() {
 void PollFrameRequest() {
   static uint64_t lastPoll = 0;
   const uint64_t now = GetTickCount64();
+
+  // An active request must not wedge the queue forever (for example a panel
+  // request when no editor panel is open). Fail it with state "timeout".
+  if (g_frameReqActive >= 0 &&
+      g_frameReqActive < static_cast<int>(g_frameRequests.size())) {
+    FrameRequest& active = g_frameRequests[g_frameReqActive];
+    if (active.state == "capturing" && active.startedMs != 0) {
+      const uint64_t autoTimeout =
+          static_cast<uint64_t>(active.delayMs) + 10000ULL +
+          static_cast<uint64_t>(active.framesRequested > 0
+                                    ? active.framesRequested - 1
+                                    : 0) *
+              static_cast<uint64_t>(active.intervalMs);
+      const uint64_t timeout = active.timeoutMs > 0
+                                   ? static_cast<uint64_t>(active.timeoutMs)
+                                   : autoTimeout;
+      if (now >= active.startedMs &&
+          now - active.startedMs > timeout) {
+        active.state = "timeout";
+        Log("frames: request %d (%s) TIMEOUT after %.1f s (source=%s, "
+            "captured %zu/%d)",
+            active.id, active.name.c_str(), (now - active.startedMs) / 1000.0,
+            active.source.c_str(), active.frames.size(),
+            active.framesRequested);
+        AnalysisEvent("request_timeout",
+                      "\"id\": " + std::to_string(active.id) +
+                          ", \"name\": \"" + JsonEscape(active.name) +
+                          "\", \"source\": \"" + JsonEscape(active.source) +
+                          "\", \"frames_captured\": " +
+                          std::to_string(active.frames.size()) +
+                          ", \"frames_requested\": " +
+                          std::to_string(active.framesRequested));
+        g_frameReqActive = -1;
+        WriteFrameManifest();
+        StartNextFrameRequest(now);
+      }
+    }
+  }
+
   if (now - lastPoll < 100) return;
   lastPoll = now;
   if (g_frameRequestPath.empty()) return;
@@ -2850,69 +3102,28 @@ void PollFrameRequest() {
   fclose(file);
   if (got == 0) return;  // still being written; try again next poll
   buf[got] = 0;
-  int frames = 1;
-  int intervalMs = 0;
-  int delayMs = 0;
-  int durationMs = 0;
-  int fps = 0;
-  bool framesGiven = false;
-  std::string rawName;
-  char* ctx = nullptr;
-  for (char* line = strtok_s(buf, "\r\n", &ctx); line;
-       line = strtok_s(nullptr, "\r\n", &ctx)) {
-    while (*line == ' ' || *line == '\t') ++line;
-    char* eq = strchr(line, '=');
-    if (!eq) continue;
-    *eq = 0;
-    char* key = line;
-    char* val = eq + 1;
-    char* ke = key + strlen(key);
-    while (ke > key && (ke[-1] == ' ' || ke[-1] == '\t')) *--ke = 0;
-    while (*val == ' ' || *val == '\t') ++val;
-    const int v = atoi(val);
-    if (EqualsCI(key, "frames") || EqualsCI(key, "count")) {
-      frames = v;
-      framesGiven = true;
-    } else if (EqualsCI(key, "interval_ms") ||
-               EqualsCI(key, "interval")) {
-      intervalMs = v;
-    } else if (EqualsCI(key, "delay_ms") || EqualsCI(key, "delay")) {
-      delayMs = v;
-    } else if (EqualsCI(key, "duration_ms")) {
-      durationMs = v;
-    } else if (EqualsCI(key, "fps")) {
-      fps = v;
-    } else if (EqualsCI(key, "name")) {
-      rawName = val;
-    }
-  }
   DeleteFileA(g_frameRequestPath.c_str());
-  if (!framesGiven && durationMs > 0 && fps > 0) {
-    frames = std::max(1, (durationMs * fps + 999) / 1000);
-    intervalMs = std::max(1, 1000 / fps);
-  }
-  frames = std::clamp(frames, 1, 1000);
-  intervalMs = std::clamp(intervalMs, 0, 60000);
-  delayMs = std::clamp(delayMs, 0, 60000);
-  std::string name;
-  for (unsigned char c : rawName) {
-    if (name.size() >= 32) break;
-    if (std::isalnum(c) || c == '_' || c == '-' || c == '.') {
-      name.push_back(static_cast<char>(c));
-    }
-  }
+
   FrameRequest req;
+  if (!ParseFrameRequestText(std::string(buf, got), &req)) {
+    Log("frames: ignored request (no known keys)");
+    return;
+  }
   req.id = static_cast<int>(g_frameRequests.size()) + 1;
-  req.name = name.empty() ? ("request_" + std::to_string(req.id)) : name;
-  req.framesRequested = frames;
-  req.intervalMs = intervalMs;
-  req.delayMs = delayMs;
+  if (req.name.empty()) req.name = "request_" + std::to_string(req.id);
   req.createdMs = FrameUnixMs();
-  req.state = "queued";
   g_frameRequests.push_back(req);
   Log("frames: request %d (%s) queued -> %d frame(s), interval=%d ms, "
-      "delay=%d ms",
-      req.id, req.name.c_str(), frames, intervalMs, delayMs);
+      "delay=%d ms source=%s",
+      req.id, req.name.c_str(), req.framesRequested, req.intervalMs,
+      req.delayMs, req.source.c_str());
+  AnalysisEvent("request_queued",
+                "\"id\": " + std::to_string(req.id) + ", \"name\": \"" +
+                    JsonEscape(req.name) + "\", \"source\": \"" +
+                    JsonEscape(req.source) + "\", \"frames\": " +
+                    std::to_string(req.framesRequested) +
+                    ", \"interval_ms\": " + std::to_string(req.intervalMs) +
+                    ", \"delay_ms\": " + std::to_string(req.delayMs));
   WriteFrameManifest();
   StartNextFrameRequest(now);
 }
@@ -2940,6 +3151,8 @@ void CleanupFrameRequests() {
   g_frameDir.clear();
   g_frameRequestPath.clear();
   g_frameManifestPath.clear();
+  g_analysisStatusPath.clear();
+  g_analysisEventsPath.clear();
   g_frameRequests.clear();
   g_frameReqActive = -1;
 }
@@ -2993,13 +3206,16 @@ bool AcquireBlitRelease(PresentLayer& layer, GrabSurface cursorSurface =
     g_dumpedFrame = DumpLayerImage(layer, imageIndex, g_dumpFramePath.c_str());
   }
 
-  // On-demand frame request: one or a series of main-layer frames, queued.
-  if (g_cfg.analysisMode && g_frameReqActive >= 0 &&
-      &layer == &g_mainLayer && !g_frameDir.empty() &&
+  // On-demand frame request: one or a series of frames, queued. `source`
+  // selects the layer: main (game/desktop capture), panel, or menu.
+  if (g_cfg.analysisMode && g_frameReqActive >= 0 && !g_frameDir.empty() &&
       g_frameReqActive < static_cast<int>(g_frameRequests.size())) {
     FrameRequest& req = g_frameRequests[g_frameReqActive];
+    PresentLayer* target = &g_mainLayer;
+    if (req.source == "panel") target = &g_panelLayer;
+    else if (req.source == "menu") target = &g_menuLayer;
     const uint64_t now = GetTickCount64();
-    if (req.state == "capturing" && now >= req.nextMs) {
+    if (&layer == target && req.state == "capturing" && now >= req.nextMs) {
       char fname[MAX_PATH] = {0};
       _snprintf_s(fname, sizeof(fname), _TRUNCATE, "%s_r%d_%03d.png",
                   req.name.c_str(), req.id, req.nextIndex);
@@ -3022,18 +3238,24 @@ bool AcquireBlitRelease(PresentLayer& layer, GrabSurface cursorSurface =
         info.buttons = g_manifestButtons;
         info.modeVr = g_manifestModeVr;
         info.mode3d = g_manifestMode3d;
-        info.source = CaptureSourceName();
+        info.source = LayerSourceName(layer);
         info.captureAgeMs =
-            g_lastMainCaptureFrameMs
+            &layer == &g_mainLayer && g_lastMainCaptureFrameMs
                 ? static_cast<int64_t>(now - g_lastMainCaptureFrameMs)
                 : -1;
         req.frames.push_back(info);
         ++req.nextIndex;
         if (static_cast<int>(req.frames.size()) >= req.framesRequested) {
           req.state = "complete";
-          Log("frames: request %d (%s) complete (%d frame(s) in %s)",
+          Log("frames: request %d (%s) complete (%d frame(s) in %s source=%s)",
               req.id, req.name.c_str(), req.framesRequested,
-              g_frameDir.c_str());
+              g_frameDir.c_str(), req.source.c_str());
+          AnalysisEvent("request_complete",
+                        "\"id\": " + std::to_string(req.id) +
+                            ", \"name\": \"" + JsonEscape(req.name) +
+                            "\", \"source\": \"" + JsonEscape(req.source) +
+                            "\", \"frames\": " +
+                            std::to_string(req.framesRequested));
           g_frameReqActive = -1;
           WriteFrameManifest();
           StartNextFrameRequest(GetTickCount64());
@@ -3050,6 +3272,97 @@ bool AcquireBlitRelease(PresentLayer& layer, GrabSurface cursorSurface =
         }
         req.nextMs = now + 100;
       }
+    }
+  }
+
+  // Automatic capture-stall evidence: one snapshot of the last presented game
+  // frame + sidecar metadata/diagnostics whenever WGC stops delivering.
+  if (g_stallEvidencePending &&
+      GetTickCount64() - g_stallEvidenceRequestMs > 5000) {
+    // The main layer was not presented while stalled (for example 2D panel
+    // mode); drop the pending request instead of firing much later.
+    g_stallEvidencePending = false;
+  }
+  if (g_cfg.analysisMode && g_stallEvidencePending &&
+      &layer == &g_mainLayer && !g_frameDir.empty()) {
+    g_stallEvidencePending = false;
+    g_stallEvidenceRequestMs = 0;
+    ++g_stallEvidenceCount;
+    char fname[128];
+    _snprintf_s(fname, sizeof(fname), _TRUNCATE, "stall_%02d.png",
+                g_stallEvidenceCount);
+    const std::string path = g_frameDir + "\\" + fname;
+    const uint64_t now = GetTickCount64();
+    int captureW = 0, captureH = 0;
+    if (DumpLayerImage(layer, imageIndex, path.c_str(), true, &captureW,
+                       &captureH)) {
+      FrameCaptureInfo info;
+      info.index = g_stallEvidenceCount;
+      info.file = fname;
+      info.unixMs = FrameUnixMs();
+      info.localTime = FrameLocalTime();
+      info.width = captureW;
+      info.height = captureH;
+      info.hmdX = g_currentHmdPose.position.x;
+      info.hmdY = g_currentHmdPose.position.y;
+      info.hmdZ = g_currentHmdPose.position.z;
+      QuatLookDegrees(g_currentHmdPose.orientation, info.pitch, info.yaw,
+                      info.roll);
+      info.buttons = g_manifestButtons;
+      info.modeVr = g_manifestModeVr;
+      info.mode3d = g_manifestMode3d;
+      info.source = LayerSourceName(layer);
+      info.captureAgeMs =
+          g_lastMainCaptureFrameMs
+              ? static_cast<int64_t>(now - g_lastMainCaptureFrameMs)
+              : -1;
+      char b[2048];
+      _snprintf_s(
+          b, sizeof(b), _TRUNCATE,
+          "{\n  \"kind\": \"capture_stall_evidence\",\n"
+          "  \"stall_number\": %d,\n  \"unix_ms\": %llu,\n"
+          "  \"time\": \"%s\",\n  \"file\": \"%s\",\n"
+          "  \"width\": %d, \"height\": %d,\n"
+          "  \"source\": \"%s\",\n  \"capture_age_ms\": %lld,\n"
+          "  \"stalled_for_ms\": %llu,\n"
+          "  \"hmd\": {\"x\": %.3f, \"y\": %.3f, \"z\": %.3f},\n"
+          "  \"look\": {\"pitch\": %.1f, \"yaw\": %.1f, \"roll\": %.1f},\n"
+          "  \"buttons\": \"%s\", \"mode_vr\": %d, \"mode_3d\": %d,\n"
+          "  \"capture\": {\"width\": %u, \"height\": %u, \"active\": %d, "
+          "\"has_frame\": %d},\n"
+          "  \"note\": \"current presented frame while WGC main capture had "
+          "delivered no new frame\"\n}\n",
+          g_stallEvidenceCount, static_cast<unsigned long long>(info.unixMs),
+          info.localTime.c_str(), fname, captureW, captureH,
+          info.source.c_str(), static_cast<long long>(info.captureAgeMs),
+          static_cast<unsigned long long>(
+              g_stallEvidenceSinceMs && now > g_stallEvidenceSinceMs
+                  ? now - g_stallEvidenceSinceMs
+                  : 0),
+          info.hmdX, info.hmdY, info.hmdZ, info.pitch, info.yaw, info.roll,
+          info.buttons.c_str(), info.modeVr, info.mode3d,
+          g_mainLayer.capture.width, g_mainLayer.capture.height,
+          g_mainLayer.capture.active ? 1 : 0,
+          g_mainLayer.capture.hasFrame ? 1 : 0);
+      const std::string sidecar =
+          g_frameDir + "\\stall_" + std::to_string(g_stallEvidenceCount) +
+          ".json";
+      const std::string tmp = sidecar + ".tmp";
+      FILE* f = nullptr;
+      if (fopen_s(&f, tmp.c_str(), "wb") == 0 && f) {
+        fwrite(b, 1, strlen(b), f);
+        fclose(f);
+        if (!MoveFileExA(tmp.c_str(), sidecar.c_str(),
+                         MOVEFILE_REPLACE_EXISTING)) {
+          DeleteFileA(tmp.c_str());
+        }
+      }
+      AnalysisEvent("capture_stall_evidence",
+                    "\"stall_number\": " +
+                        std::to_string(g_stallEvidenceCount) +
+                        ", \"file\": \"" + fname + "\"");
+      Log("stall: saved evidence %s (%dx%d)", path.c_str(), captureW,
+          captureH);
     }
   }
 
@@ -3862,6 +4175,8 @@ void CancelManipulation() {
   g_rightGrab = GrabSurface::None;
 }
 
+void AnalysisEvent(const char* event, const std::string& fields);
+
 void SetVrMode(bool on) {
   if (on == g_vrMode) return;
 
@@ -3879,6 +4194,7 @@ void SetVrMode(bool on) {
     g_vrMode = true;
     ApplyLayoutForMode(true);
     Log("mode: VR (panel preset restored)");
+    AnalysisEvent("vr_mode_change", "\"vr_mode\": true");
     return;
   }
 
@@ -3893,6 +4209,7 @@ void SetVrMode(bool on) {
     SaveLayout(LayoutFilePath().c_str(), g_savedLayout);
   }
   Log("mode: flat desktop (VR panel placement saved)");
+  AnalysisEvent("vr_mode_change", "\"vr_mode\": false");
 }
 
 // Startup: apply the flat preset relative to the first head pose.
@@ -4002,7 +4319,12 @@ void TryAttachGameWindow() {
   g_gameIsMonitor = false;
   g_mainLayer.isProjection = true;
   UpdatePresentationLayout();
-  Log("present: game window \"%s\" attached", wxr::WindowTitle(found).c_str());
+  const std::string title = wxr::WindowTitle(found);
+  Log("present: game window \"%s\" attached", title.c_str());
+  AnalysisEvent("capture_attached",
+                "\"source\": \"game\", \"hwnd\": " +
+                    std::to_string(reinterpret_cast<uintptr_t>(found)) +
+                    ", \"title\": \"" + JsonEscape(title) + "\"");
 }
 
 // A game window that closes or crashes must not leave the headset showing a
@@ -4018,6 +4340,8 @@ void TryFallbackToMonitor() {
   lastTry = now;
 
   Log("present: game window closed; falling back to the full monitor");
+  AnalysisEvent("capture_fallback", "\"reason\": \"game_window_closed\", "
+                                    "\"source\": \"monitor\"");
   g_effectiveStereo = false;
   if (g_vrMode) {
     Log("present: game window lost; dropping to flat mode");
@@ -4061,6 +4385,7 @@ void TryReopenPanel() {
     g_panelLayer.active = false;
     g_panelHwnd = nullptr;
     Log("present: panel window closed");
+    AnalysisEvent("panel_closed");
   }
 
   static unsigned long long lastTry = 0;
@@ -4103,6 +4428,11 @@ void TryReopenPanel() {
   }
 
   Log("present: panel reopened \"%s\"", wxr::WindowTitle(found).c_str());
+  AnalysisEvent("panel_reopened",
+                "\"hwnd\": " +
+                    std::to_string(reinterpret_cast<uintptr_t>(found)) +
+                    ", \"title\": \"" +
+                    JsonEscape(wxr::WindowTitle(found)) + "\"");
 }
 
 void PollPresentationCaptures() {
@@ -4122,8 +4452,13 @@ void PollPresentationCaptures() {
       if (g_mainCaptureStalled && g_lastMainCaptureFrameMs != 0) {
         Log("present: main capture resumed after %.1f s without a new frame",
             (nowMs - g_lastMainCaptureFrameMs) / 1000.0);
+        AnalysisEvent(
+            "capture_resumed",
+            "\"stalled_ms\": " +
+                std::to_string(nowMs - g_lastMainCaptureFrameMs));
       }
       g_mainCaptureStalled = false;
+      g_stallEvidenceSinceMs = 0;
       g_lastMainCaptureFrameMs = nowMs;
     } else if (g_mainLayer.capture.hasFrame &&
                g_lastMainCaptureFrameMs != 0 &&
@@ -4136,6 +4471,21 @@ void PollPresentationCaptures() {
             g_mainLayer.capture.width, g_mainLayer.capture.height,
             g_mainLayer.capture.active ? 1 : 0);
         lastStallLog = nowMs;
+        if (!g_mainCaptureStalled) {
+          if (g_cfg.analysisMode) {
+            g_stallEvidencePending = true;
+            g_stallEvidenceSinceMs = g_lastMainCaptureFrameMs;
+            g_stallEvidenceRequestMs = GetTickCount64();
+          }
+          AnalysisEvent(
+              "capture_stalled",
+              "\"stalled_ms\": " +
+                  std::to_string(nowMs - g_lastMainCaptureFrameMs) +
+                  ", \"capture_width\": " +
+                  std::to_string(g_mainLayer.capture.width) +
+                  ", \"capture_height\": " +
+                  std::to_string(g_mainLayer.capture.height));
+        }
         g_mainCaptureStalled = true;
       }
     }
@@ -6550,6 +6900,11 @@ void ProcessStatePacket(const std::string& message, const std::string& from) {
   if (oldVr != g_lastModeVr || old3d != g_lastMode3d) {
     Log("7278: MODE_VR=%d MODE_3D=%d FOV=%.1f/%.1f", g_lastModeVr, g_lastMode3d,
         g_lastFovX, g_lastFovY);
+    AnalysisEvent("mode_change",
+                  "\"vr\": " + std::to_string(g_lastModeVr) +
+                      ", \"mode_3d\": " + std::to_string(g_lastMode3d) +
+                      ", \"fov_x\": " + std::to_string(g_lastFovX) +
+                      ", \"fov_y\": " + std::to_string(g_lastFovY));
   }
 
   if (g_cfg.haptics) {
@@ -6653,6 +7008,11 @@ void ProcessInputApi(const PendingInput& pending) {
 
     g_lastInputRaw = message.substr(0, 72);
     g_lastInputPort = pending.port;
+    AnalysisEvent("input_api",
+                  "\"kind\": \"K\", \"port\": " +
+                      std::to_string(pending.port) + ", \"message\": \"" +
+                      JsonEscape(message.substr(0, 80)) + "\", \"forwarded\": " +
+                      (g_cfg.forwardInput ? "true" : "false"));
     return;
   }
 
@@ -6698,6 +7058,11 @@ void ProcessInputApi(const PendingInput& pending) {
 
     g_lastInputRaw = message.substr(0, 72);
     g_lastInputPort = pending.port;
+    AnalysisEvent("input_api",
+                  "\"kind\": \"M\", \"port\": " +
+                      std::to_string(pending.port) + ", \"message\": \"" +
+                      JsonEscape(message.substr(0, 80)) + "\", \"forwarded\": " +
+                      (g_cfg.forwardInput ? "true" : "false"));
     return;
   }
 
@@ -6705,6 +7070,10 @@ void ProcessInputApi(const PendingInput& pending) {
       message.c_str());
   g_lastInputRaw = message.substr(0, 72);
   g_lastInputPort = pending.port;
+  AnalysisEvent("input_api",
+                "\"kind\": \"unknown\", \"port\": " +
+                    std::to_string(pending.port) + ", \"message\": \"" +
+                    JsonEscape(message.substr(0, 80)) + "\"");
 }
 
 void ConsumeInputs() {
@@ -6745,12 +7114,20 @@ void UpdateStatus(const FrameData& frame, const wxr::Packet& packet) {
       std::min(wxr::kButtonCount, static_cast<int>(sizeof(g_manifestButtons) - 1));
 
   for (int i = 0; i < wxr::kButtonCount; ++i) {
-    if (packet.buttons[i] && !g_prevButtons[i]) {
+    const bool down = packet.buttons[i] != 0;
+    if (down && !g_prevButtons[i]) {
       g_lastButton = wxr::GetButtonName(i);
       VLog("button pressed: %s", g_lastButton.c_str());
+      AnalysisEvent("button_down", "\"index\": " + std::to_string(i) +
+                                       ", \"button\": \"" +
+                                       JsonEscape(g_lastButton) + "\"");
+    } else if (!down && g_prevButtons[i]) {
+      AnalysisEvent("button_up",
+                    "\"index\": " + std::to_string(i) + ", \"button\": \"" +
+                        JsonEscape(wxr::GetButtonName(i)) + "\"");
     }
-    g_prevButtons[i] = packet.buttons[i];
-    if (i < buttonChars) g_manifestButtons[i] = packet.buttons[i] ? 'T' : 'F';
+    g_prevButtons[i] = down;
+    if (i < buttonChars) g_manifestButtons[i] = down ? 'T' : 'F';
   }
   g_manifestButtons[buttonChars] = 0;
 }
@@ -6762,6 +7139,7 @@ void PrintStatsIfDue() {
 
   const unsigned pps = g_sentThisSecond;
   g_sentThisSecond = 0;
+  g_lastPps = pps;
 
   char modes[192];
   if (g_lastModeMs == 0) {
@@ -6813,6 +7191,192 @@ void PrintStatsIfDue() {
         pps, g_statusHmd.x, g_statusHmd.y, g_statusHmd.z, hmdSuffix,
         lookPitch, lookYaw, lookRoll, g_lastButton.c_str(), modes, stateText,
         g_sending ? "on" : "off");
+  }
+}
+
+void AppendCaptureLayerJson(std::string& s, const char* name,
+                            const PresentLayer& layer, bool includeAge,
+                            uint64_t nowMs) {
+  char b[1024];
+  const long long age =
+      includeAge && g_lastMainCaptureFrameMs && nowMs >= g_lastMainCaptureFrameMs
+          ? static_cast<long long>(nowMs - g_lastMainCaptureFrameMs)
+          : -1;
+  std::snprintf(
+      b, sizeof(b),
+      "\"%s\": {\"active\": %s, \"is_window\": %s, \"width\": %u, "
+      "\"height\": %u, \"has_frame\": %s, \"source\": \"%s\", "
+      "\"label\": \"%s\", \"frame_age_ms\": %lld}",
+      name, layer.capture.active ? "true" : "false",
+      layer.capture.isWindow ? "true" : "false", layer.capture.width,
+      layer.capture.height, layer.capture.hasFrame ? "true" : "false",
+      LayerSourceName(layer).c_str(),
+      JsonEscape(layer.capture.label).c_str(), age);
+  s += b;
+}
+
+void AppendHandJson(std::string& s, const HandFrame& h) {
+  char b[1024];
+  float pitch = 0.0f, yaw = 0.0f, roll = 0.0f;
+  QuatLookDegrees(h.aim.orientation, pitch, yaw, roll);
+  std::snprintf(
+      b, sizeof(b),
+      "{\"tracked\": %s, \"aim_valid\": %s, \"grip_valid\": %s, "
+      "\"aim\": {\"x\": %.3f, \"y\": %.3f, \"z\": %.3f, \"pitch\": %.1f, "
+      "\"yaw\": %.1f, \"roll\": %.1f}, "
+      "\"grip\": {\"x\": %.3f, \"y\": %.3f, \"z\": %.3f}, "
+      "\"trigger\": %.3f, \"squeeze\": %.3f, \"stick\": [%.3f, %.3f], "
+      "\"buttons\": {\"trigger\": %s, \"squeeze\": %s, \"stick\": %s, "
+      "\"menu\": %s, \"x\": %s, \"y\": %s, \"a\": %s, \"b\": %s}}",
+      h.tracked ? "true" : "false", h.aimValid ? "true" : "false",
+      h.gripValid ? "true" : "false", h.aim.position.x, h.aim.position.y,
+      h.aim.position.z, pitch, yaw, roll, h.grip.position.x,
+      h.grip.position.y, h.grip.position.z, h.triggerValue, h.squeezeValue,
+      h.stick[0], h.stick[1], h.triggerClick ? "true" : "false",
+      h.squeezeClick ? "true" : "false", h.stickClick ? "true" : "false",
+      h.menuClick ? "true" : "false", h.xClick ? "true" : "false",
+      h.yClick ? "true" : "false", h.aClick ? "true" : "false",
+      h.bClick ? "true" : "false");
+  s += b;
+}
+
+// Machine-readable relay snapshot for agentic testing. Only when -analysisMode
+// is on (off by default: no per-second file write during normal play).
+void WriteAnalysisStatusIfDue(const FrameData* frame) {
+  if (!g_cfg.analysisMode || g_analysisStatusPath.empty()) return;
+  const uint64_t nowMs = GetTickCount64();
+  if (g_analysisLastStatusMs != 0 && nowMs - g_analysisLastStatusMs < 1000) {
+    return;
+  }
+  g_analysisLastStatusMs = nowMs;
+  static uint64_t startedMs = nowMs;
+
+  float pitch = 0.0f, yaw = 0.0f, roll = 0.0f;
+  if (g_lastHmd.valid) {
+    QuatLookDegrees(g_lastHmd.pose.orientation, pitch, yaw, roll);
+  }
+  const char* stateText = g_cfg.noXr ? "NO-XR" : StateName(g_xr.state);
+
+  int queued = 0, capturing = 0, complete = 0;
+  for (const FrameRequest& req : g_frameRequests) {
+    if (req.state == "queued") ++queued;
+    else if (req.state == "capturing") ++capturing;
+    else if (req.state == "complete") ++complete;
+  }
+  int activeId = 0;
+  if (g_frameReqActive >= 0 &&
+      g_frameReqActive < static_cast<int>(g_frameRequests.size())) {
+    activeId = g_frameRequests[g_frameReqActive].id;
+  }
+  const long long captureAge =
+      g_lastMainCaptureFrameMs && nowMs >= g_lastMainCaptureFrameMs
+          ? static_cast<long long>(nowMs - g_lastMainCaptureFrameMs)
+          : -1;
+  const long long stalledFor =
+      g_mainCaptureStalled && g_lastMainCaptureFrameMs &&
+              nowMs >= g_lastMainCaptureFrameMs
+          ? static_cast<long long>(nowMs - g_lastMainCaptureFrameMs)
+          : 0;
+
+  std::string s = "{\n";
+  char b[2048];
+  std::snprintf(
+      b, sizeof(b),
+      "  \"schema\": 1,\n"
+      "  \"pid\": %lu,\n"
+      "  \"time\": \"%s\",\n"
+      "  \"unix_ms\": %llu,\n"
+      "  \"uptime_ms\": %llu,\n"
+      "  \"state\": \"%s\",\n"
+      "  \"session_running\": %s,\n"
+      "  \"sending\": %s,\n"
+      "  \"no_xr\": %s,\n"
+      "  \"pps\": %u,\n"
+      "  \"hmd\": {\"valid\": %s, \"x\": %.3f, \"y\": %.3f, \"z\": %.3f, "
+      "\"look\": {\"pitch\": %.1f, \"yaw\": %.1f, \"roll\": %.1f}},\n"
+      "  \"buttons\": \"%s\",\n"
+      "  \"last_button\": \"%s\",\n"
+      "  \"modes\": {\"vr\": %d, \"mode_3d\": %d, \"fov_x\": %.1f, "
+      "\"fov_y\": %.1f, \"haptics_l\": %.1f, \"haptics_r\": %.1f, "
+      "\"last_mode_age_ms\": %lld},\n"
+      "  \"relay\": {\"vr_mode\": %s, \"stereo\": %s, \"mono_immersive\": "
+      "%s, \"effective_stereo\": %s},\n"
+      "  \"input\": {\"last_port\": %u, \"last_raw\": \"%s\", "
+      "\"forward_input\": %s},\n",
+      static_cast<unsigned long>(GetCurrentProcessId()), FrameLocalTime().c_str(),
+      static_cast<unsigned long long>(FrameUnixMs()),
+      static_cast<unsigned long long>(nowMs - startedMs), stateText,
+      g_xr.sessionRunning ? "true" : "false", g_sending ? "true" : "false",
+      g_cfg.noXr ? "true" : "false", g_lastPps,
+      g_lastHmd.valid ? "true" : "false", g_statusHmd.x, g_statusHmd.y,
+      g_statusHmd.z, pitch, yaw, roll, JsonEscape(g_manifestButtons).c_str(),
+      JsonEscape(g_lastButton).c_str(), g_lastModeVr, g_lastMode3d,
+      g_lastFovX, g_lastFovY, g_lastHapticsL, g_lastHapticsR,
+      g_lastModeMs != 0 && nowMs >= g_lastModeMs
+          ? static_cast<long long>(nowMs - g_lastModeMs)
+          : -1LL,
+      g_vrMode ? "true" : "false", g_stereoMode != StereoMode::Mono ? "true" : "false",
+      g_monoImmersiveActive ? "true" : "false",
+      g_effectiveStereo ? "true" : "false", g_lastInputPort,
+      JsonEscape(g_lastInputRaw).c_str(), g_cfg.forwardInput ? "true" : "false");
+  s += b;
+
+  s += "  \"capture\": {\"source\": \"";
+  s += JsonEscape(CaptureSourceName());
+  s += "\", \"game_mode\": ";
+  s += g_gameMode ? "true" : "false";
+  s += ", \"game_is_monitor\": ";
+  s += g_gameIsMonitor ? "true" : "false";
+  s += ", ";
+  AppendCaptureLayerJson(s, "main", g_mainLayer, true, nowMs);
+  s += ", ";
+  AppendCaptureLayerJson(s, "panel", g_panelLayer, false, nowMs);
+  s += ", ";
+  AppendCaptureLayerJson(s, "menu", g_menuLayer, false, nowMs);
+  std::snprintf(
+      b, sizeof(b),
+      ", \"stalled\": %s, \"capture_age_ms\": %lld, \"stalled_for_ms\": %lld, "
+      "\"stall_evidence_count\": %d},\n",
+      g_mainCaptureStalled ? "true" : "false", captureAge, stalledFor,
+      g_stallEvidenceCount);
+  s += b;
+
+  std::snprintf(
+      b, sizeof(b),
+      "  \"frames\": {\"directory\": \"%s\", \"active_request\": %d, "
+      "\"total\": %zu, \"queued\": %d, \"capturing\": %d, "
+      "\"complete\": %d},\n",
+      JsonEscape(g_frameDir).c_str(), activeId, g_frameRequests.size(), queued,
+      capturing, complete);
+  s += b;
+
+  s += "  \"hands\": {\"left\": ";
+  if (frame) {
+    AppendHandJson(s, frame->left);
+  } else {
+    s += "null";
+  }
+  s += ", \"right\": ";
+  if (frame) {
+    AppendHandJson(s, frame->right);
+  } else {
+    s += "null";
+  }
+  s += "}\n}\n";
+
+  const std::string tmp = g_analysisStatusPath + ".tmp";
+  FILE* file = nullptr;
+  if (fopen_s(&file, tmp.c_str(), "wb") != 0 || !file) return;
+  const bool wrote = fwrite(s.data(), 1, s.size(), file) == s.size();
+  fclose(file);
+  if (!wrote || !MoveFileExA(tmp.c_str(), g_analysisStatusPath.c_str(),
+                             MOVEFILE_REPLACE_EXISTING)) {
+    DeleteFileA(tmp.c_str());
+    return;
+  }
+  if (!g_analysisStatusLogged) {
+    g_analysisStatusLogged = true;
+    Log("analysis: writing %s once a second", g_analysisStatusPath.c_str());
   }
 }
 
@@ -7203,6 +7767,7 @@ void MainLoop() {
     if (!g_xr.sessionRunning) {
       Sleep(10);
       PrintStatsIfDue();
+      WriteAnalysisStatusIfDue(nullptr);
       continue;
     }
 
@@ -7521,6 +8086,7 @@ void MainLoop() {
     mark = std::chrono::steady_clock::now();
 
     PrintStatsIfDue();
+    WriteAnalysisStatusIfDue(&frame);
     LogLoopProfileIfDue();
     LogMainThreadCpuIfDue();
 
@@ -8097,8 +8663,37 @@ int RunSelfTest() {
   ProcessInputApi(pending);  // strict: L=0, per Boolean.parseBoolean
   g_cfg.strictParse = false;
 
+  // Frame request parsing (queue/manifest automation).
+  bool reqOk = true;
+  FrameRequest rq;
+  reqOk = reqOk && ParseFrameRequestText(
+                        "frames=3\ninterval_ms=50\ndelay_ms=10\n"
+                        "name=my cam!/../x\nsource=panel\n",
+                        &rq);
+  reqOk = reqOk && rq.framesRequested == 3 && rq.intervalMs == 50 &&
+          rq.delayMs == 10 && rq.name == "mycam..x" && rq.source == "panel";
+  reqOk = reqOk && ParseFrameRequestText("duration_ms=250\nfps=8\n", &rq);
+  reqOk = reqOk && rq.framesRequested == 2 && rq.intervalMs == 125 &&
+          rq.delayMs == 0 && rq.name.empty() && rq.source == "main";
+  reqOk = reqOk && ParseFrameRequestText("duration_ms=1000\n", &rq);
+  reqOk = reqOk && rq.framesRequested == 10 && rq.intervalMs == 100;
+  reqOk = reqOk && ParseFrameRequestText("frames=99999\ninterval_ms=-5\n"
+                                         "delay_ms=999999\nsource=bogus\n",
+                                         &rq);
+  reqOk = reqOk && rq.framesRequested == 1000 && rq.intervalMs == 0 &&
+          rq.delayMs == 60000 && rq.source == "main";
+  reqOk = reqOk && ParseFrameRequestText("count=0\nname=a\nname=b\n", &rq);
+  reqOk = reqOk && rq.framesRequested == 1 && rq.name == "b";
+  reqOk = reqOk && ParseFrameRequestText("frames=1\ntimeout_ms=500\n", &rq);
+  reqOk = reqOk && rq.timeoutMs == 500;
+  reqOk = reqOk && ParseFrameRequestText("frames=1\ntimeout_ms=-5\n", &rq);
+  reqOk = reqOk && rq.timeoutMs == 0;
+  reqOk = reqOk && !ParseFrameRequestText("junk without keys\n", &rq);
+  std::printf("frame request parsing: %s\n",
+              reqOk ? "PASS" : "FAIL");
+
   const bool ok = tokens4 == 32 && tokens5 == 41 && parseOk && orderOk &&
-                  precisionOk && legacyOk &&
+                  precisionOk && legacyOk && reqOk &&
                   wxr::FormatFloat(-0.0f) == "0.000" &&
                   wxr::FormatFloat(std::nanf("")) == "0.000" &&
                   wxr::FormatFloatPrecision(-0.0f, 1) == "0.0";
