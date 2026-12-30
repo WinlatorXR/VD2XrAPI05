@@ -11,8 +11,9 @@ records it.
   OpenXR session on **Virtual Desktop's VDXR** runtime and emits **XrAPI 0.4 /
   0.5** UDP to a mod running as a normal desktop window.
 - **Standalone repo:** extracted from `AOEII-WXR/tools/VD2XrAPI05`; no AOE2
-  paths remain. Current HEAD is `6c8b102` (2026-12-29, `-analysisMode` tooling
-  expansion + PNG Adler-32 fix), on top of the 2026-12-05 `a61b229` baseline.
+  paths remain. Current HEAD is `07c2ad8` (2026-12-30, `-analysisMode` tooling,
+  PNG Adler-32 fix, WGC frame-pool resize fix), on top of the 2026-12-05
+  `a61b229` baseline.
 - **Not a runtime replacement or simulator:** no Android, container, X server,
   graphics translation, DRM path or drawn sync pixel. It replaces the source of
   the XrAPI packet while carrying the owner's real head and hands through VDXR.
@@ -32,9 +33,9 @@ On 2026-12-29 after the `-analysisMode` tooling expansion (manifest/queue,
   `/permissive-`, `/utf-8`.
 - Output `bin\x64\Release\VD2XrAPI05.exe` + `openxr_loader.dll`.
 - Copied exe to `Release/`; SHA-256 matches:
-  `53C2728318A7ECAD986BBB10B6C3908A6A86CBD578C7F2C1809AC7E0F827E82C`.
-- Earlier 2026-12-29 builds: `D1A71C36...` (analysis tooling) and
-  `55D56EAE...` (`-no-pointer` + WGC timeout).
+  `8AC39DB35A2EAA8B15A4283D0EAEAC429586304ED57CE9187473F07819296E55`.
+- Earlier 2026-12-29 builds: `53C27283...` (PNG checksum fix), `D1A71C36...`
+  (analysis tooling) and `55D56EAE...` (`-no-pointer` + WGC timeout).
 
 ### Encoder self-test [build]
 
@@ -253,6 +254,13 @@ BuildFrameData -> BuildPacket -> XrVersion04/05::Encode -> UdpSender -> 127.0.0.
 - **`-log PATH`:** share-read log tail-able while running.
 - **Watchdog thread:** logs `watchdog: no frame progress for N s` when
   `xrWaitFrame` is held.
+- **WGC window resize:** `PollCapture` compares `frame.ContentSize()` to the
+  frame-pool size and calls `framePool.Recreate` when the game window resets
+  from 800x600 menu to 1280x1024 match. Before this fix the pool stayed
+  800x600, WGC clipped the 1280x1024 frame to 800x600 (top-left), and the quad
+  displayed that crop stretched to the full mod FOV - a ~1.6-1.7x zoom that
+  made head pitch/roll overshoot and the mod's 3D gauntlets look oversized on
+  PCVR. Device used the full frame, so it was unaffected.
 - **Capture diagnostics:** attach/closed/fallback/panel reopen/failure lines;
   `present: desktop capture failed: CreateForMonitor (HRESULT ...)` and
   `startup failed` are fatal at startup/poll. If Windows' per-user
@@ -375,6 +383,11 @@ saved prefs; explicit `-game-scale`/`-game-distance` win over the file.
     with a panel open and timeout when closed; check `status.json` moves with
     HMD/hands and `events.jsonl` records a button press. Off by default leaves
     no temp folder.
+13. **WGC resize / pitch-roll check (PCVR):** confirm `status.json` capture
+    main becomes 1280x1024 in a match (not stuck 800x600), frame PNG is
+    1280x1024, head pitch/roll now matches device feel, and gauntlets are
+    normal size at the original model scale. Also verify the new mod UI trigger
+    left-click over top/bottom HUD with units selected (build `6436958B...`).
 
 ## 8. Why it can lower the PC hardware floor
 
