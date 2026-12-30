@@ -503,6 +503,26 @@ bool PollCapture(CaptureSource& source, ID3D11DeviceContext* context,
     auto frame = source.impl->framePool.TryGetNextFrame();
     if (!frame) return true;  // no new frame; keep the previous texture
 
+    // A window capture's frame pool has a fixed size, and WGC clips the
+    // source to that size rather than scaling it. The game resets its
+    // swapchain from the menu resolution (800x600) to the match resolution
+    // (e.g. 1280x1024); without Recreate the relay only sees the top-left
+    // 800x600 of the 1280x1024 frame, which zooms everything ~1.6-1.7x and
+    // makes head pitch/roll look wildly oversensitive. Recreate the pool at
+    // the frame's ContentSize and drop this old-size frame.
+    const SizeInt32 content = frame.ContentSize();
+    if (content.Width > 0 && content.Height > 0 &&
+        (static_cast<uint32_t>(content.Width) != source.impl->poolWidth ||
+         static_cast<uint32_t>(content.Height) != source.impl->poolHeight)) {
+      frame.Close();
+      source.impl->framePool.Recreate(
+          source.impl->wgcDevice,
+          DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content);
+      source.impl->poolWidth = static_cast<uint32_t>(content.Width);
+      source.impl->poolHeight = static_cast<uint32_t>(content.Height);
+      return true;
+    }
+
     auto surface = frame.Surface();
     if (!surface) {
       frame.Close();
