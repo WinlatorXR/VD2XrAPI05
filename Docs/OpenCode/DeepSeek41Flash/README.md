@@ -1,6 +1,6 @@
 # OpenCode / DeepSeek V4.1 Flash — live notes for VD2XrAPI05
 
-**Updated 2026-12-29.** This folder and `Docs/general_wxr/` are the **active**
+**Updated 2026-12-31.** This folder and `Docs/general_wxr/` are the **active**
 documentation sets. `Docs/OpenCode/TinselAlpha/` was written on 2026-12-05 and
 is **archival only** — do not edit it and do not treat it as current where it
 disagrees with `src/` or this folder. The root `README.md` is the user manual;
@@ -67,27 +67,34 @@ archival folder. It is folded into this active set:
      `CaptureService_*`) before presentation capture will succeed.
 3. Scoped `-no-pointer` per owner instruction (2026-12-29): it is **off by
    default** and only blocks controller mouse/click/scroll relayed into an
-   XrAPI game projection. `GamePointerBlocked()` returns true only when
-   `noPointer && g_gameMode` and either a non-monitor game window is captured
-   or the monitor was explicitly selected as the game projection
-   (`-game-monitor` / `-game-window monitor`). `UpdateSurface` turns off only
-   `pointerMode` for that plane; panel, menu, desktop capture, Windows tray/
-   notification UI and all VR UI routing stay live. Cross-checked: menu and
-   panel interaction are no longer early-returned. Log line is
-   `controller pointer: game-only (-no-pointer; ...)`.
+   XrAPI game projection **while in face-locked VR mode** (`d975d55` added the
+   `g_vrMode` condition during AoE2 testing; flat/2D panel mode keeps the
+   controller pointer usable even over a game window). `GamePointerBlocked()`
+   returns true only when `noPointer && g_gameMode && g_vrMode` and either a
+   non-monitor game window is captured or the monitor was explicitly selected
+   as the game projection (`-game-monitor` / `-game-window monitor`).
+   `UpdateSurface` turns off only `pointerMode` for that plane; panel, menu,
+   desktop capture, Windows tray/notification UI and all VR UI routing stay
+   live. Log line is `controller pointer: game-only (-no-pointer; ...)`.
    Documented in `PrintUsage`, root `README.md`, `general_wxr/VD2XRAPI05.md`
    and this active folder.
 4. Removed the dangling `-game-scale` help line left from the earlier edit.
 5. Rebuilt `Release|x64`: **0 warnings, 0 errors**; `-selftest`: **PASS**.
    Copied `VD2XrAPI05.exe` and `openxr_loader.dll` to `Release/`; SHA-256 of
-   the rebuilt exe matches `bin/` (`55D56EAE…1CF33F`).
+   the rebuilt exe matches `bin/`.
+6. 2026-12-31 release prep: fixed the WGC timeout worker use-after-free in
+   `src/capture.cpp` (`CreateItemWithTimeout` now uses shared heap state and
+   copied callback/strings); synced docs for VR-only `-no-pointer`, head-fixed
+   roll/mod-FOV mono immersive, stateful mouse forwarding and WGC/main
+   swapchain resize; refreshed `Release/README.txt` and release package; final
+   build hash recorded in `CURRENT_STATE.md`.
 
 ## Files here
 
 | File | What it is |
 |---|---|
 | **[CURRENT_STATE.md](CURRENT_STATE.md)** | Current identity, build/verify status, defaults, features, owner-only checks |
-| **[CODE_MAP.md](CODE_MAP.md)** | Files and current `main.cpp` anchors (2026-12-29 line numbers) |
+| **[CODE_MAP.md](CODE_MAP.md)** | Files and current `main.cpp` anchors (2026-12-31 line numbers) |
 | **[WIRE_AND_PORTS.md](WIRE_AND_PORTS.md)** | This relay's exact emit/consume contract and ports |
 | **[DOC_DRIFT.md](DOC_DRIFT.md)** | Manual vs source drift, active-folder policy, open low-priority items |
 | **[NEXT_WORK.md](NEXT_WORK.md)** | Owner headset checklist, parked items, cleanup, open questions |
@@ -96,8 +103,8 @@ archival folder. It is folded into this active set:
 
 | Tag | Means |
 |---|---|
-| **[verified]** | read from `src/` or produced by a command run on 2026-12-29 |
-| **[build]** | confirmed by the 2026-12-29 Release build or `-selftest` |
+| **[verified]** | read from `src/` or produced by a command run on 2026-12-29/31 |
+| **[build]** | confirmed by the 2026-12-31 Release build or `-selftest` |
 | **[spec]** | from `Docs/general_wxr/` or the XrApi documentation |
 | **[runtime]** | from the WinlatorXR Java/native source, branch named |
 | **[owner]** | requires the headset and the owner's judgement |

@@ -1,6 +1,6 @@
 # NEXT_WORK — owner headset pass, parked items, cleanup
 
-Updated 2026-12-29. `Docs/OpenCode/DeepSeek41Flash/` and `Docs/general_wxr/`
+Updated 2026-12-31. `Docs/OpenCode/DeepSeek41Flash/` and `Docs/general_wxr/`
 are active; `Docs/OpenCode/TinselAlpha/` is archival only.
 
 ## 1. Owner-only headset verification (the real gate) [owner]
@@ -16,10 +16,12 @@ Use the checklist in `CURRENT_STATE.md` §7. Minimum session:
    `controller pointer: game-only (-no-pointer; game projection blocked, relay
    UI/desktop/tray still interactive)`. In desktop capture, controller
    right-click on the captured Windows notification-area relay tray icon must
-   still open the menu/window picker; in a captured game window, controller
-   pointer/click/scroll into the game plane is ignored while the editor panel,
-   relay menu, desktop/tray (on fallback) and all VR UI routing still work.
-   Default launch (no flag) must leave all pointer input unchanged.
+   still open the menu/window picker; in **face-locked VR mode** with a captured
+   game window, controller pointer/click/scroll into the game plane is ignored
+   while the editor panel, relay menu, desktop/tray (on fallback) and all VR UI
+   routing still work. In flat/2D panel mode the controller pointer must remain
+   usable even over a game window. Default launch (no flag) must leave all
+   pointer input unchanged.
 5. Panel auto-pick and close/reopen from the PC (not minimize); OpenCode-only
    case if cheap.
 6. Close captured game window → monitor fallback within ~2 s and flat mode.
@@ -41,8 +43,9 @@ Use the checklist in `CURRENT_STATE.md` §7. Minimum session:
   evidence.
 - Request parsing covered by `-selftest`; `test/test_analysis_mode.ps1` passes
   under `-no-xr` (default-off, JSON validity, 7278/7728 events, stale cleanup).
-  Built exe `8AC39DB3...`; HEAD `07c2ad8` (includes PNG Adler-32 fix and WGC
-  frame-pool resize fix).
+  Current 2026-12-31 release-prep exe `722C0198...`; committed baseline HEAD
+  `61452be` (includes PNG Adler-32 fix, WGC frame-pool/main swapchain resize
+  and level-state mouse forwarding, plus the release-prep WGC timeout fix).
 - **Still [owner]/[unverified]:** live presented-session frame capture and
   manifest frame metadata, `source=panel`/`menu`, timeout while inactive, stall
   evidence. See checklist item 12 in `CURRENT_STATE.md`.
@@ -51,7 +54,7 @@ Use the checklist in `CURRENT_STATE.md` §7. Minimum session:
 
 Relay maps 7278 value → milliseconds at amplitude 1 / 150 Hz (owner-verified
 feel). Runtime source treats the value as amplitude with fixed pulse and
-0.1/frame decay. **Do not change `ApplyHaptic` (`main.cpp:5872`) or README
+0.1/frame decay. **Do not change `ApplyHaptic` (`main.cpp:6820`) or README
 wording without a hardware A/B** (send 0.5 / 1.0 / 30; compare relay vs device).
 Full comparison in `WIRE_AND_PORTS.md` §5.
 
@@ -68,12 +71,16 @@ Full comparison in `WIRE_AND_PORTS.md` §5.
 - Implemented `GamePointerBlocked()` + `UpdateSurface` per-surface
   `pointerMode`: only the Plane surface is blocked when an actual captured game
   window is active, or when the monitor was explicitly chosen as game
-  projection (`-game-monitor` / `-game-window monitor`). Desktop fallback after
-  a game window closes is interactive again. Panel/menu/desktop paths and
-  global SendInput/cursor paths are untouched.
+  projection (`-game-monitor` / `-game-window monitor`), **and the relay is in
+  face-locked VR mode** (`d975d55` tightened the predicate to require
+  `g_vrMode`; flat/2D panel mode keeps the controller pointer usable even over
+  a game window). Desktop fallback after a game window closes is interactive
+  again. Panel/menu/desktop paths and global SendInput/cursor paths are
+  untouched.
 - Verified tray callback + menu window still work via `-no-xr` + posted
   `WM_APP+1 / WM_RBUTTONUP`; menu opens with/without the flag. Build 0 warnings,
-  `-selftest` PASS; exe+loader synced to `Release/` (hash `55D56EAE…1CF33F`).
+  `-selftest` PASS; exe+loader synced to `Release/` (2026-12-29 build hash
+  `55D56EAE...`; current 2026-12-31 hash `722C0198...`).
 - **WGC/CaptureService follow-up resolved:** the dead Tray right-click on the
   13:15 instance was not the menu code; the process was hung in WGC
   `CreateForMonitor` because Windows per-user `CaptureService_2917b794` was
@@ -103,13 +110,13 @@ Full comparison in `WIRE_AND_PORTS.md` §5.
 
 ## 5. Repository housekeeping
 
-- HEAD `a61b229` tracks source, docs, scripts, project, assets, tests, and
-  `external/openxr` (from the 2026-12-05 public commit). Working tree currently
-  has `src/main.cpp` modifications (`-no-pointer` scoping + help fix),
-  `src/capture.cpp` modifications (WGC item timeout + message pump while
-  waiting), active docs updates, and untracked `VD2XrAPI05.code-workspace`;
-  `Release/`, `bin/`, `obj/`, logs, layouts are ignored as intended. Commit
-  boundaries remain an owner decision.
+- Committed HEAD `61452be` tracks source, docs, scripts, project, assets,
+  tests, and `external/openxr` (2026-12-05 public baseline). 2026-12-31 release
+  prep fixes the WGC timeout worker use-after-free in `src/capture.cpp` and
+  brings README/active docs in step with the last two commits (VR-only
+  `-no-pointer`, head-fixed roll + mod-FOV mono immersive, level-state mouse
+  forwarding, main swapchain resize). `Release/`, `bin/`, `obj/`, logs,
+  layouts are ignored as intended. Commit boundaries remain an owner decision.
 - Per owner rule, ready-to-deploy builds are synced to `Release/` (exe +
   `openxr_loader.dll`, hash-verified) and left gitignored. Do not force-add
   `Release/`.
@@ -118,7 +125,7 @@ Full comparison in `WIRE_AND_PORTS.md` §5.
 
 | Question | Why |
 |---|---|
-| Is the game-only `-no-pointer` scope right (captured game window + explicit game-monitor blocked; desktop/panel/menu/tray/VR UI always allowed)? | Owner asked for this on 2026-12-29; flag stays opt-in/default off. Confirm on headset. |
+| Is the face-locked-VR-only `-no-pointer` scope right (captured game window + explicit game-monitor blocked only in VR; flat/2D panel keeps pointer usable; desktop/panel/menu/tray/VR UI always allowed)? | Owner asked for this on 2026-12-29; d975d55 narrowed it to `g_vrMode` during AoE2 testing; flag stays opt-in/default off. Confirm on headset. |
 | Should OpenCode outrank VS Code in the panel list? | List is VS Code-first (`main.cpp:2836`); one-line change in `kPanelCandidates`. |
 | Are `-panel-distance 2.0 / -panel-width 4.8 / center` defaults still wanted? | Only apply when `-panel-*` passed; built-in rig is 1.6×0.9 at 2.2 m. |
 | Is 0.4 first-class or compat-only? | Costs little, covered by `-selftest`; retire only on owner say-so. |

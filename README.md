@@ -231,7 +231,7 @@ window-picker prompt (`-picker` opts back into the startup prompt).
 | `-panel-side right\|left\|center` | `center` | Initial panel side when a `-panel-*` placement flag is used. |
 | `-focus-panel` | off | Bring the panel window forward at startup. |
 | `-no-markers` | off | Hide every sprite: controller markers, lasers, the drawn cursor, the grab spheres and the grab debug frame. |
-| `-no-pointer` | off | Only blocks controller mouse movement, clicks and scroll relayed into an **XrAPI game projection** (a captured game window, or a monitor explicitly chosen as game projection). The relay menu, editor panel, whole-desktop capture and Windows tray/notification UI keep working, in flat and VR modes. When a captured game window closes and the relay falls back to the monitor, that desktop fallback is interactive again unless `-game-monitor`/`-game-window monitor` was explicit. Log line `controller pointer: game-only (-no-pointer...)` confirms it is active. |
+| `-no-pointer` | off | Only blocks controller mouse movement, clicks and scroll relayed into an **XrAPI game projection** (a captured game window, or a monitor explicitly chosen as game projection) **while in face-locked VR mode**. In flat/2D panel mode the controller pointer stays usable even over a game window. The relay menu, editor panel, whole-desktop capture and Windows tray/notification UI keep working, in flat and VR modes. When a captured game window closes and the relay falls back to the monitor, that desktop fallback is interactive again unless `-game-monitor`/`-game-window monitor` was explicit. Log line `controller pointer: game-only (-no-pointer...)` confirms it is active. |
 | `-analysisMode [1\|0]` | off | Opt-in agent tooling. Enables the per-process `%TEMP%\VD2XrAPI05_<pid>` folder with `request.txt` (queueable frame requests with `frames`, `interval_ms`, `delay_ms`, `duration_ms`, `fps`, `name`, `source`, `timeout_ms`), atomic PNG dumps, atomic `manifest.json`, once-a-second `status.json`, `events.jsonl`, and automatic capture-stall evidence. Requests queue and time out instead of wedging; the folder is removed on clean exit and stale folders from dead PIDs are cleaned on start. Off by default: no temp folder, no polling, no status/event files. See 5.4. |
 | `-outlines` | off | Bake a 2 px white border into each captured panel image. |
 | `-no-outlines` | — | Explicit off, for scripts that share a command line. |
@@ -246,10 +246,12 @@ How it draws:
 
 - **You choose the mode, not the mod.** Flat plane is the default. **VR mode**
   (menu window, `Ctrl+Alt+M`, `FORCE_VDWXR_VR,1` on the input port, or the
-  controller chord) makes the capture a face-locked quad sized to the runtime's
-  FOV. The chord is **L + R grip and thumbstick click at the same time**, and it
-  toggles back to the flat desktop. `MODE_VR` from the mod is logged but no
-  longer drives the presentation.
+  controller chord) makes the capture a true head-fixed quad carrying the head's
+  position, yaw, pitch and roll. Stereo face-locked quads use the runtime FOV;
+  mono immersive prefers the mod's reported `HMD_FOVX`/`HMD_FOVY` (runtime FOV
+  fallback) and sits at the flat-screen distance. The chord is **L + R grip and
+  thumbstick click at the same time**, and it toggles back to the flat desktop.
+  `MODE_VR` from the mod is logged but no longer drives the presentation.
 - The flat view uses the built-in rig: a 1.60 x 0.90 m desktop plane at 2.2 m
   and a same-sized editor panel above it, 0.1 m apart. `-screen-distance` /
   `-screen-fov` replace that with a computed plane. The plane behaves exactly
@@ -872,7 +874,8 @@ K,abc
 Verify the relay logs all of them. In tolerant mode `M,1,...` is `L=1`; in
 `-strict-parse` mode the same message is `L=0`. Out-of-range and non-numeric
 `K` ids log `KEY_NONE` and do not crash. Without `-forward-input`, nothing
-reaches Windows; with it, the mapped input arrives with a 50 ms hold.
+reaches Windows; with it, mapped keys are forwarded with a 50 ms hold and mouse
+buttons follow the mod's `M` level state (down until a later `M` reports false).
 
 ### 11.5 Tracking and buttons
 
@@ -956,10 +959,11 @@ The whole presentation path can be checked with the headset sitting still:
   runtime's own haptics path differs, so read the note in
   `Docs/general_wxr/XRAPI_V0_4_DESC.md` section 4 before changing the mapping.
 - **InputAPI forwarding is opt-in, US-layout, focused-window only**, and a
-  `K` or `M` message blocks the frame loop for 50 ms while it holds the keys.
-  This matches the runtime's own behaviour but can cost a frame or two. If the
-  relay console has focus, forwarded keys can reach the console and trigger
-  `Q`/`R`/`S`; use `-no-hotkeys` or keep the game focused.
+  `K` message blocks the frame loop for 50 ms while it holds the keys (mouse `M`
+  level-state edges do not sleep). This matches the runtime's own behaviour but
+  can cost a frame or two. If the relay console has focus, forwarded keys can
+  reach the console and trigger `Q`/`R`/`S`; use `-no-hotkeys` or keep the game
+  focused.
 - **Reconnect behaviour depends on the runtime event.** `LOSS_PENDING` is
   recreated in place. `EXITING` and instance loss end the relay cleanly, as the
   lifecycle rules require; restart it after a full runtime restart.
@@ -1023,6 +1027,7 @@ Repo root:
     sniff_xrapi.ps1         print token count and HMD position from 7872
     send_inputapi.ps1       send the K/M quirk cases to 7728
     send_state.ps1          send haptics/modes/FOV to 7278
+    test_analysis_mode.ps1  -no-xr smoke test for -analysisMode files/events/cleanup
   Release/                  ready-to-ship build: VD2XrAPI05.exe,
                             openxr_loader.dll, run.cmd and a plain-text
                             README for the user. Not tracked in GitHub;

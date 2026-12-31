@@ -1,4 +1,4 @@
-# DOC_DRIFT — manual vs source, checked 2026-12-29
+# DOC_DRIFT — manual vs source, checked 2026-12-31
 
 Source wins. Severity: **HIGH** changes behaviour/misleads a tester, **MED**
 real inaccuracy, **LOW** cosmetic/stale path.
@@ -8,6 +8,17 @@ real inaccuracy, **LOW** cosmetic/stale path.
 only** (written 2026-12-05); it is not edited or treated as current. Root
 `README.md` is the user manual and was updated in this session for the doc
 folder roles and `-no-pointer`.
+
+## 0. 2026-12-31 release-prep check — resolved / new drift
+
+| Where | Claim / issue | Source truth | Status |
+|---|---|---|---|
+| `src/capture.cpp` `CreateItemWithTimeout` | On the 8 s WGC timeout path, the worker was detached while capturing stack locals (`shared`, `mutex`, `cv`, `create`, `what`) by reference; a late worker return would be a use-after-free | Shared state/callback/strings now heap/shared-owned and copied into the worker | **FIXED** 2026-12-31 |
+| `-no-pointer` docs vs `d975d55` | README / `general_wxr` / notes described blocking on a game projection without the face-locked-VR condition | `GamePointerBlocked()` requires `g_cfg.noPointer && g_gameMode && g_vrMode`; flat/2D panel keeps the controller pointer usable even over a game window | **FIXED** in README, `general_wxr/VD2XRAPI05.md`, active notes |
+| Face-locked roll / mono FOV docs vs `d975d55` | `general_wxr` and notes said the face-locked quad carried no roll and was sized to runtime FOV | `d975d55` makes the quad head-fixed in all axes (roll included); mono immersive prefers mod `HMD_FOVX/Y` from 7278 (runtime fallback) | **FIXED** in README, `general_wxr`, active notes |
+| Mouse forwarding docs vs `61452be` | README/notes said mouse buttons were a 50 ms pulse; `send_inputapi.ps1` didn't release | `ForwardMouseButtons` is level state (down on false->true, up on true->false, wheel on edge; `ReleaseForwardedMouse` on shutdown); keys still hold 50 ms | **FIXED** in README, `general_wxr`, active notes, WIRE_AND_PORTS |
+| `Release/README.txt` | Still the 2026-12-05 Alpha V0.5 text; no `-no-pointer`, old forwarding wording | Updated for the 2026-12-31 build | **FIXED** at packaging |
+| Active notes build/hash/line counts | Notes still said HEAD `07c2ad8`, main 9,316 lines, old exe hash | Updated for the 2026-12-31 build (`61452be` + release-prep fixes) | **FIXED** in active notes |
 
 ## 1. 2026-12-29 session — resolved / new drift
 
@@ -56,9 +67,9 @@ pointer functions:
 
 - Root README and `Release/README.txt`: defaults, rig, panel list, flags,
   hotkeys, data-only tray behaviour, no-picker default, immersive grab rule,
-  haptics owner-verified wording. (`Release/README.txt` was not regenerated
-  into the zip this session; it already describes the 2026-12-05 Alpha build.
-  It does not mention `-no-pointer` yet — add when repackaging.)
+  haptics owner-verified wording. `Release/README.txt` is now the 2026-12-31
+  Alpha V0.5.1 update and covers `-no-pointer`, stateful mouse forwarding,
+  WGC/main swapchain resize and `-analysisMode`.
 - Wire/token contract unchanged and covered by `-selftest` PASS on 2026-12-29:
   0.4 = 32 tokens, 0.5 = 41, suffix before flags, precision passes.
 - `Docs/general_wxr/` haptics correction (7278 value is amplitude/level at
@@ -68,7 +79,8 @@ pointer functions:
 ## 4. Claims that look wrong but are correct
 
 - `-haptics` on by default; `-forward-input` off; `-space LOCAL` default;
-  `-no-pointer` off by default (when set, blocks only XrAPI game projection).
+  `-no-pointer` off by default (when set, blocks only XrAPI game projection in
+  face-locked VR mode; flat/2D panel keeps the pointer usable).
 - Built-in panel and plane identical size/distance, differ only in Y.
 - `-panel-distance`/`-panel-width` inert unless a `-panel-*` placement flag is
   passed; built-in rig is 1.6×0.9 m at 2.2 m.

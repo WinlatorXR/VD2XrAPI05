@@ -1,7 +1,7 @@
 # CURRENT_STATE — what VD2XrAPI05 is and does now
 
-**As read from the source and verified on 2026-12-29.** `src/main.cpp` is
-9,316 lines. Paths/anchors in `CODE_MAP.md` are current; the TinselAlpha folder
+**As read from the source and verified on 2026-12-31.** `src/main.cpp` is
+10,297 lines. Paths/anchors in `CODE_MAP.md` are current; the TinselAlpha folder
 is archival only. Where any README disagrees, `src/` wins and `DOC_DRIFT.md`
 records it.
 
@@ -11,9 +11,10 @@ records it.
   OpenXR session on **Virtual Desktop's VDXR** runtime and emits **XrAPI 0.4 /
   0.5** UDP to a mod running as a normal desktop window.
 - **Standalone repo:** extracted from `AOEII-WXR/tools/VD2XrAPI05`; no AOE2
-  paths remain. Current HEAD is `07c2ad8` (2026-12-30, `-analysisMode` tooling,
-  PNG Adler-32 fix, WGC frame-pool resize fix), on top of the 2026-12-05
-  `a61b229` baseline.
+  paths remain. Current HEAD is `61452be` (2026-12-30, stateful mouse-button
+  forwarding + main swapchain resize on capture size change), on top of
+  `07c2ad8` (`-analysisMode` tooling, PNG Adler-32 fix, WGC frame-pool resize
+  fix) and the 2026-12-05 `a61b229` baseline.
 - **Not a runtime replacement or simulator:** no Android, container, X server,
   graphics translation, DRM path or drawn sync pixel. It replaces the source of
   the XrAPI packet while carrying the owner's real head and hands through VDXR.
@@ -26,16 +27,19 @@ records it.
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-On 2026-12-29 after the `-analysisMode` tooling expansion (manifest/queue,
-`status.json`, `events.jsonl`, stall evidence, request timeouts):
+On 2026-12-31 (release prep on top of `61452be`; full `/t:Rebuild` after the
+WGC timeout use-after-free fix and doc sync):
 
 - **0 warnings, 0 errors**, `/W4`, `/std:c++17`, `/MT`, `/O2`, `/GL`,
-  `/permissive-`, `/utf-8`.
+  `/permissive-`, `/utf-8`, build stamp `Dec 31 2026 14:06:59`.
+- `-selftest`: PASS; `test/test_analysis_mode.ps1`: all checks passed.
 - Output `bin\x64\Release\VD2XrAPI05.exe` + `openxr_loader.dll`.
-- Copied exe to `Release/`; SHA-256 matches:
-  `8AC39DB35A2EAA8B15A4283D0EAEAC429586304ED57CE9187473F07819296E55`.
+- Copied exe and loader to `Release/`; SHA-256 matches:
+  `722C01980320EFB6D0FFB8B4FA5E1D321C4A05EE2A7BC001FF0556A4C80C0199`
+  (loader `B0D0EED4E2B6AEB3CE529D82DAF3DAA5DB104857D65C872884B4661142366CE2`).
 - Earlier 2026-12-29 builds: `53C27283...` (PNG checksum fix), `D1A71C36...`
-  (analysis tooling) and `55D56EAE...` (`-no-pointer` + WGC timeout).
+  (analysis tooling), `55D56EAE...` (`-no-pointer` + WGC timeout), and
+  `8AC39DB3...` (analysis tooling expansion).
 
 ### Encoder self-test [build]
 
@@ -43,7 +47,7 @@ On 2026-12-29 after the `-analysisMode` tooling expansion (manifest/queue,
 .\bin\x64\Release\VD2XrAPI05.exe -selftest
 ```
 
-Result 2026-12-29: **PASS**. V0.4 = 32 tokens, V0.5 = 41 tokens, order PASS,
+Result 2026-12-31: **PASS**. V0.4 = 32 tokens, V0.5 = 41 tokens, order PASS,
 precision PASS (pose=3, stick=1, ipd=4, fov=2, sync=0), legacy tail PASS,
 input parsing PASS, frame request parsing PASS, png checksums PASS
 (Adler-32("Wikipedia")=0x11E60398, CRC-32("123456789")=0xCBF43926).
@@ -136,8 +140,10 @@ BuildFrameData -> BuildPacket -> XrVersion04/05::Encode -> UdpSender -> 127.0.0.
   `-no-display` / `-tracking-only` / `-headless` are explicit data-only modes.
 - **VR mode is owner-chosen**, not driven by `MODE_VR`: menu checkbox, **L+R
   grip + L+R stick click** chord, or `FORCE_VDWXR_VR,1` on the input port. The
-  face-locked quad follows position/yaw/pitch with world up, no head roll.
-  `MODE_VR` is logged only.
+  face-locked quad is head-fixed in all axes (position/yaw/pitch/**roll**).
+  Stereo face-locked quads use the runtime FOV; mono immersive prefers the
+  mod's `HMD_FOVX`/`HMD_FOVY` from 7278 (runtime fallback) and sits at
+  `screenDistance` (2.2 m). `MODE_VR` is logged only.
 - **Immersive manipulation rule** (owner, 2026-12-05): in VR mode the game/
   desktop plane is display-only — grips cannot grab/push/scale/turn it
   (`manipulationAllowed` in `UpdateSurface`); size/distance are menu sliders.
@@ -195,21 +201,25 @@ BuildFrameData -> BuildPacket -> XrVersion04/05::Encode -> UdpSender -> 127.0.0.
   right, B/Y = middle, stick = scroll. Flat mode only for mouse simulation.
 - **Menu clicks bypass OS mouse** (`ChildWindowFromPointEx`, `BM_CLICK`,
   `LB_ITEMFROMPOINT`) so focus/foreground cannot block them.
-- **`-no-pointer` (2026-12-29, owner-scoped):** default **off**. It blocks
-  controller mouse/click/scroll **only when relayed into an XrAPI game
-  projection**:
+- **`-no-pointer` (2026-12-29 owner-scoped; 2026-12-29 d975d55 narrowed to
+  face-locked VR mode):** default **off**. It blocks controller
+  mouse/click/scroll **only when relayed into an XrAPI game projection while
+  the relay is in face-locked VR mode (`g_vrMode`)**:
   - dedicated captured game window (`g_gameMode && !g_gameIsMonitor` with
-    valid `g_gameHwnd`) — blocked;
+    valid `g_gameHwnd`) in face-locked VR — blocked;
   - monitor explicitly chosen as game projection (`-game-monitor` /
-    `-game-window monitor`) — blocked;
+    `-game-window monitor`) in face-locked VR — blocked;
+  - flat/2D panel mode, even with `MODE_VR != 0` from the mod — **not**
+    blocked, controller mouse stays usable;
   - whole-desktop capture / monitor fallback after game close — **not**
     blocked (desktop + Windows tray stay interactive);
   - editor panel and relay menu — **never** blocked, in flat or VR modes.
 
   Implementation: `GamePointerBlocked()` gates `pointerMode` in `UpdateSurface`
-  for the Plane surface only; grab/manipulation and 6DOF XrAPI tracking are
-  untouched, and no global SendInput/cursor guards remain. Startup log prints
-  `controller pointer: game-only (-no-pointer; game projection blocked, relay
+  for the Plane surface only and requires `g_cfg.noPointer && g_gameMode &&
+  g_vrMode`; grab/manipulation and 6DOF XrAPI tracking are untouched, and no
+  global SendInput/cursor guards remain. Startup log prints `controller
+  pointer: game-only (-no-pointer; game projection blocked, relay
   UI/desktop/tray still interactive)` only when active.
 - **Tray icon / menu:** `TrayWndProc` opens the real always-on-top menu window
   on right-click, double-click or `WM_CONTEXTMENU` (verified 2026-12-29 with
@@ -238,8 +248,11 @@ BuildFrameData -> BuildPacket -> XrVersion04/05::Encode -> UdpSender -> 127.0.0.
 - **`M` parsing:** tolerant default (`1`, `true`, `T` = true; missing trailing
   false; unknown false marked `?`); `-strict-parse` = `Boolean.parseBoolean`
   (only literal `true`, case-insensitive).
-- **Forwarding opt-in:** `-forward-input` maps keys/mouse to `SendInput` with
-  50 ms hold, US layout, focused window. No forwarding by default.
+- **Forwarding opt-in:** `-forward-input` maps keys to `SendInput` with a 50 ms
+  hold; mouse `M` messages are level state (button down on false→true edge,
+  up on true→false; wheel one tick per false→true edge), US layout, focused
+  window. No forwarding by default. Held mouse buttons are released on clean
+  shutdown (`ReleaseForwardedMouse`).
 - **Haptics:** relay maps value to millisecond duration at full amplitude/150 Hz.
   Owner confirms feel works, so **parked**; runtime source treats it as
   amplitude/level. Do not change without hardware A/B (see `WIRE_AND_PORTS.md`).
@@ -331,7 +344,7 @@ flags `-screen-*`/`-panel-*` only override the built-in rig when passed.
 | `-markers` | on | `-no-markers` hides all sprites |
 | `-outlines` | off | `-no-outlines` explicit off |
 | `-hand-flip-z` | **on** | `-no-hand-flip-z` disables |
-| `-no-pointer` | off | block controller PC pointer/click/wheel only on XrAPI game projection; relay menu/panel/desktop/tray stay interactive; logs game-only |
+| `-no-pointer` | off | block controller PC pointer/click/wheel only on XrAPI game projection in face-locked VR mode; flat/2D panel keeps pointer usable; relay menu/panel/desktop/tray stay interactive; logs game-only |
 | `-analysisMode` | off | opt-in agent tooling (`%TEMP%\VD2XrAPI05_<pid>` frame requests/manifest/status/events/stall evidence) |
 | `-low-cpu` | off | sleeps `xrWaitFrame` spin |
 | `-flags-before-suffix` | off | runtime order is suffix then flags |
@@ -371,10 +384,12 @@ saved prefs; explicit `-game-scale`/`-game-distance` win over the file.
 9. **Pointer/tray check with `-no-pointer`:** log says
    `controller pointer: game-only (-no-pointer; ...)`; in desktop capture,
    controller right-click on the captured Windows notification-area relay tray
-   icon still opens the menu window/window picker; in a game-window capture,
-   controller pointer/click/scroll into the game plane is ignored while the
-   editor panel, relay menu and desktop/tray (after game fallback) still work.
-   Default launch (no flag) behaves as before and logs no game-only line.
+   icon still opens the menu window/window picker; in face-locked VR mode with
+   a game-window capture, controller pointer/click/scroll into the game plane
+   is ignored while the editor panel, relay menu and desktop/tray (after game
+   fallback) still work. In flat/2D panel mode the controller pointer remains
+   usable even over a game window. Default launch (no flag) behaves as before
+   and logs no game-only line.
 10. Haptics: owner-confirmed; recheck only if mapping changed.
 11. 10–15 min soak with menu open/close and two VR toggles; watch memory, pps,
     watchdog, and capture-failure log lines.

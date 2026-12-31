@@ -132,11 +132,12 @@ the VS Code one, with a wireframe floor under the player as a fixed reference.
 **VR mode** - the menu window, a hotkey
 (`Ctrl+Alt+M`, falling back to `Ctrl+Alt+N`/`Ctrl+Shift+M`; the log names the one
 that registered), `FORCE_VDWXR_VR,1` on the input port, or **L + R grip with
-L + R thumbstick click** - turns it into a face-locked quad sized to the runtime's
-FOV; the same chord toggles back. The face-locked quad carries no **roll**: it
-follows the head's position, yaw and pitch with world up, because a mod that
-rolls its own camera from the same pose would otherwise be double-rolled. `MODE_VR`
-from the mod is logged and nothing more.
+L + R thumbstick click** - turns it into a true head-fixed quad carrying the
+head's position, yaw, pitch and **roll**; the same chord toggles back. Stereo
+face-locked quads use the runtime's FOV; mono immersive prefers the mod's
+reported `HMD_FOVX`/`HMD_FOVY` (runtime fallback) and sits at the flat-screen
+distance. The mod's camera does all the rotation, so the display itself must
+not undo the head's roll. `MODE_VR` from the mod is logged and nothing more.
 
 The editor panel (VS Code or OpenCode) is a second quad, 1.5x supersampled,
 with its own placement.
@@ -266,7 +267,7 @@ PC, with no deploy to the headset.
 | `-tracking-only` | the pre-presentation relay, no HMD image |
 | `-no-display` | data-only relay, no HMD image - explicit request only, never automatic (tray icon: tooltip "Running VD2XrAPI in non-display mode", right-click = close-or-dismiss) |
 | `-picker` | ask which window to capture at startup (a bare launch otherwise = whole desktop, no prompt) |
-| `-no-pointer` | game-only pointer suppression: controller mouse/click/scroll is blocked only when relayed into an XrAPI game projection (captured game window, or explicit game-monitor projection). The relay menu, editor panel, desktop capture and Windows tray/notification UI remain interactive in flat and VR modes. Log prints `controller pointer: game-only (-no-pointer...)`. Default off. |
+| `-no-pointer` | game-only pointer suppression: in face-locked VR mode, controller mouse/click/scroll is blocked only when relayed into an XrAPI game projection (captured game window, or explicit game-monitor projection). In flat/2D panel mode the controller pointer stays usable even over a game window. The relay menu, editor panel, desktop capture and Windows tray/notification UI remain interactive in flat and VR modes. Log prints `controller pointer: game-only (-no-pointer...)`. Default off. |
 | `-low-cpu` | sleep away `xrWaitFrame`'s busy wait: ~20% of a core instead of a full one on the tracking path |
 | `-game-window TITLE` | the mod's window as the presented image, instead of the desktop |
 | `-game-distance M` / `-game-scale S` | face-locked quad too close / too small; >1 scale overscans |
@@ -373,7 +374,9 @@ overlaps and missing controls without a session.
    still, covered, or out of view. Markers and lasers disappear because they
    need a pose; the log names the hand.
 7. **`-forward-input` types into whatever has focus.** Including the relay
-   console. Keep `-no-hotkeys` in mind when the console is focused.
+   console. Keep `-no-hotkeys` in mind when the console is focused. Keys are
+   held 50 ms; mouse `M` messages are level state (down until a later `M`
+   reports false), not 50 ms pulses.
 8. **A live VDXR session costs a core, and it is not your loop.** VDXR
    busy-waits inside `xrWaitFrame` until its next display tick; with a D3D11
    session its compositor adds the rest. `-verbose` prints `loop us/frame` and

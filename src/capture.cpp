@@ -134,12 +134,18 @@ bool CreateItemWithTimeout(
     std::string error;
     bool ok = false;
     bool done = false;
+    std::mutex mutex;
+    std::condition_variable cv;
   };
-  Shared shared;
-  std::mutex mutex;
-  std::condition_variable cv;
+  // Heap-owned shared state: on timeout the worker is detached while still
+  // blocked inside DCOM, so it must not reference stack locals (mutex, cv,
+  // callback or `what`) after this function returns.
+  auto shared = std::make_shared<Shared>();
+  const std::string whatCopy = what;
+  const std::function<bool(GraphicsCaptureItem&, std::string&)> createCopy =
+      create;
 
-  std::thread worker([&] {
+  std::thread worker([shared, whatCopy, createCopy] {
     try {
       // All MTA threads share one apartment, so the GraphicsCaptureItem can be
       // handed back to the main thread without marshalling.
@@ -150,27 +156,27 @@ bool CreateItemWithTimeout(
     std::string localError;
     bool ok = false;
     try {
-      ok = create(local, localError);
+      ok = createCopy(local, localError);
     } catch (const winrt::hresult_error& e) {
-      localError = WinRtMessage(what, e);
+      localError = WinRtMessage(whatCopy.c_str(), e);
     } catch (...) {
-      localError = std::string(what) + " failed";
+      localError = whatCopy + " failed";
     }
     {
-      std::lock_guard<std::mutex> lock(mutex);
-      shared.item = local;
-      shared.error = std::move(localError);
-      shared.ok = ok;
-      shared.done = true;
+      std::lock_guard<std::mutex> lock(shared->mutex);
+      shared->item = local;
+      shared->error = std::move(localError);
+      shared->ok = ok;
+      shared->done = true;
     }
-    cv.notify_all();
+    shared->cv.notify_all();
   });
 
   const auto deadline = std::chrono::steady_clock::now() + kWgcItemTimeout;
   bool timedOut = false;
   {
-    std::unique_lock<std::mutex> lock(mutex);
-    while (!shared.done) {
+    std::unique_lock<std::mutex> lock(shared->mutex);
+    while (!shared->done) {
       const auto now = std::chrono::steady_clock::now();
       if (now >= deadline) {
         timedOut = true;
@@ -184,30 +190,31 @@ bool CreateItemWithTimeout(
         DispatchMessageW(&msg);
       }
       lock.lock();
-      cv.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(25)),
-                    [&] { return shared.done; });
+      shared->cv.wait_until(
+          lock, std::min(deadline, now + std::chrono::milliseconds(25)),
+          [&] { return shared->done; });
     }
   }
 
   if (timedOut) {
     g_wgcItemStuck.store(true);
-    worker.detach();  // still blocked inside DCOM; the process is exiting
-    error = std::string(what) + " timed out after 8 s waiting for Windows " +
+    worker.detach();  // still blocked inside DCOM; shared state outlives us
+    error = whatCopy + " timed out after 8 s waiting for Windows " +
             "Graphics Capture (CaptureService may be stuck in StopPending; " +
             "reboot Windows or restart CaptureService)";
     return false;
   }
 
   worker.join();
-  if (!shared.ok) {
-    error = shared.error;
+  if (!shared->ok) {
+    error = shared->error;
     if (error.find("80080005") != std::string::npos) {
       error += " [Windows Graphics Capture service failed to start; "
                "CaptureService may be stuck - reboot Windows]";
     }
     return false;
   }
-  item = shared.item;
+  item = shared->item;
   return true;
 }
 

@@ -264,8 +264,10 @@ Order: `BUTTON_LEFT`, `BUTTON_RIGHT`, `BUTTON_MIDDLE`,
 - **`-strict-parse`:** only literal `true`, case-insensitive, is true. `M,1,...`
   is `L=0`, matching `Boolean.parseBoolean`. This flag exists to test mods
   written against that quirk.
-- With `-forward-input`, true buttons are pressed, held 50 ms, released; wheel
-  ticks use the same hold.
+- With `-forward-input`, mouse buttons are level state: down on a false->true
+  edge and up on a true->false edge (no 50 ms pulse, so drags work); wheel
+  entries emit one tick on a false->true edge. Held buttons are released on
+  clean shutdown.
 
 ### 6.3 `FORCE_VDWXR_VR,1|0`
 
