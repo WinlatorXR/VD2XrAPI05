@@ -214,57 +214,56 @@ bool ForwardKeyCodes(const std::vector<int>& codes, std::string& summary) {
 
 bool ForwardMouseButtons(bool left, bool right, bool middle, bool scroll_up,
                          bool scroll_down, std::string& summary) {
-  if (!left && !right && !middle && !scroll_up && !scroll_down) {
-    AppendSummary(summary, "no buttons; not forwarded");
-    return false;
-  }
+  static bool prevLeft = false, prevRight = false, prevMiddle = false;
+  static bool prevUp = false, prevDown = false;
 
-  std::vector<INPUT> downs;
-  auto add_button = [&downs](DWORD flag) {
+  std::vector<INPUT> events;
+  auto buttonEdge = [&events, &summary](bool now, bool& prev, DWORD downFlag,
+                                        DWORD upFlag, const char* downName,
+                                        const char* upName) {
+    if (now == prev) return;
+    prev = now;
     INPUT in = {};
     in.type = INPUT_MOUSE;
-    in.mi.dwFlags = flag;
-    downs.push_back(in);
+    in.mi.dwFlags = now ? downFlag : upFlag;
+    events.push_back(in);
+    AppendSummary(summary, now ? downName : upName);
   };
-  auto add_wheel = [&downs](LONG ticks) {
+  auto wheelEdge = [&events, &summary](bool now, bool& prev, LONG ticks,
+                                       const char* name) {
+    if (now == prev) return;
+    prev = now;
+    if (!now) return;  // release of the scroll value sends nothing
     INPUT in = {};
     in.type = INPUT_MOUSE;
     in.mi.dwFlags = MOUSEEVENTF_WHEEL;
     in.mi.mouseData = static_cast<DWORD>(ticks);
-    downs.push_back(in);
+    events.push_back(in);
+    AppendSummary(summary, name);
   };
 
-  if (left) add_button(MOUSEEVENTF_LEFTDOWN);
-  if (right) add_button(MOUSEEVENTF_RIGHTDOWN);
-  if (middle) add_button(MOUSEEVENTF_MIDDLEDOWN);
-  if (scroll_up) add_wheel(WHEEL_DELTA);
-  if (scroll_down) add_wheel(-WHEEL_DELTA);
+  buttonEdge(left, prevLeft, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+             "L down", "L up");
+  buttonEdge(right, prevRight, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+             "R down", "R up");
+  buttonEdge(middle, prevMiddle, MOUSEEVENTF_MIDDLEDOWN,
+             MOUSEEVENTF_MIDDLEUP, "M down", "M up");
+  wheelEdge(scroll_up, prevUp, WHEEL_DELTA, "wheel up");
+  wheelEdge(scroll_down, prevDown, -WHEEL_DELTA, "wheel down");
 
-  if (!SendInputs(downs)) {
-    AppendSummary(summary, "SendInput(mouse down) failed");
+  if (events.empty()) {
+    AppendSummary(summary, "no change; not forwarded");
     return false;
   }
-
-  Sleep(50);
-
-  std::vector<INPUT> ups;
-  auto add_release = [&ups](DWORD flag) {
-    INPUT in = {};
-    in.type = INPUT_MOUSE;
-    in.mi.dwFlags = flag;
-    ups.push_back(in);
-  };
-  if (left) add_release(MOUSEEVENTF_LEFTUP);
-  if (right) add_release(MOUSEEVENTF_RIGHTUP);
-  if (middle) add_release(MOUSEEVENTF_MIDDLEUP);
-
-  if (!ups.empty() && !SendInputs(ups)) {
-    AppendSummary(summary, "SendInput(mouse up) failed");
+  if (!SendInputs(events)) {
+    AppendSummary(summary, "SendInput(mouse) failed");
     return false;
   }
-
-  AppendSummary(summary, "forwarded 50ms");
   return true;
+}
+
+bool ReleaseForwardedMouse(std::string& summary) {
+  return ForwardMouseButtons(false, false, false, false, false, summary);
 }
 
 }  // namespace wxr

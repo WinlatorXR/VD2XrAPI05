@@ -4451,6 +4451,22 @@ void PollPresentationCaptures() {
     if (!wxr::PollCapture(g_mainLayer.capture, g_xr.d3dContext.Get(), error)) {
       RateLimitedLog("present: main capture: %s", error.c_str());
     }
+    // Keep the main layer's swapchain matched to the capture size. The game
+    // window starts at the 800x600 menu size and resets to 1280x1024 (or the
+    // configured match size); the capture texture resizes on ContentSize
+    // change, but without this the old 800x600 swapchain kept sampling the
+    // larger texture and presentation stayed at the menu resolution.
+    if (g_mainLayer.capture.width > 0 && g_mainLayer.capture.height > 0 &&
+        (g_mainLayer.width != g_mainLayer.capture.width ||
+         g_mainLayer.height != g_mainLayer.capture.height)) {
+      if (CreateLayerSwapchain(g_mainLayer, g_mainLayer.capture.width,
+                               g_mainLayer.capture.height)) {
+        Log("present: main swapchain resized to %ux%u",
+            g_mainLayer.capture.width, g_mainLayer.capture.height);
+      } else {
+        RateLimitedLog("present: main swapchain resize failed");
+      }
+    }
     // A frozen image means either the game stopped or WGC stopped delivering.
     // Record the difference in the log instead of guessing.
     const uint64_t nowMs = GetTickCount64();
@@ -7692,6 +7708,13 @@ void OpenReceivers() {
 }
 
 void Shutdown() {
+  {
+    std::string summary;
+    if (wxr::ReleaseForwardedMouse(summary)) {
+      Log("InputAPI forward: released held mouse buttons on shutdown (%s)",
+          summary.c_str());
+    }
+  }
   if (g_xr.session != XR_NULL_HANDLE) {
     if (g_xr.sessionRunning) {
       CheckXr(xrEndSession(g_xr.session), "xrEndSession(shutdown)");

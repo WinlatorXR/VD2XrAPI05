@@ -5,7 +5,7 @@
 #
 # Run the relay in 0.5 mode with -verbose to see the raw datagrams. Try once
 # without -forward-input (nothing reaches Windows) and once with it (the
-# mapped keys/mouse arrive with a 50 ms hold).
+# mapped keys arrive with a 50 ms hold; mouse buttons are level state).
 
 param(
     [int]$Port = 7728,
@@ -19,7 +19,8 @@ $Messages = @(
     "M,true,false,false,false,false",# explicit true
     "M,1,0",                         # missing trailing -> false
     "K,999",                         # out of Byte range -> KEY_NONE
-    "K,abc"                          # non-numeric -> KEY_NONE
+    "K,abc",                         # non-numeric -> KEY_NONE
+    "M,0,0,0,0,0"                    # release: stateful forwarding needs the up
 )
 
 $client = New-Object System.Net.Sockets.UdpClient

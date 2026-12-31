@@ -790,10 +790,12 @@ Mouse mapping:
 | scroll up | `MOUSEEVENTF_WHEEL`, `+WHEEL_DELTA` |
 | scroll down | `MOUSEEVENTF_WHEEL`, `-WHEEL_DELTA` |
 
-True buttons are pressed, held 50 ms, then released. Wheel ticks are sent with
-the same hold. Forwarding goes to the **focused** window; if the relay console
-has focus, forwarded input can reach the console itself. Keep the game
-focused.
+Mouse buttons are forwarded as **level state**: a button goes down on the
+false-to-true transition of the mod's `M` message and stays down until a later
+`M` reports false (so click-and-drag works; it is no longer a 50 ms pulse).
+Wheel entries emit one tick on a false-to-true edge. Forwarding goes to the
+**focused** window; if the relay console has focus, forwarded input can reach
+the console itself. Keep the game focused.
 
 `SendInput` fails against an elevated window when the relay is not elevated
 (UIPI), and some anti-cheat/raw-input games ignore injected input entirely.

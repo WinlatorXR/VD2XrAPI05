@@ -31,9 +31,17 @@ const char* XKeyName(int xcode);
 // are skipped and named in the summary. Returns false when nothing was sent.
 bool ForwardKeyCodes(const std::vector<int>& codes, std::string& summary);
 
-// Press the true mouse buttons, send any wheel ticks, hold 50 ms, release.
-// Returns false when all five values were false or SendInput failed.
+// Forward an InputAPI M level state to Windows as mouse button edges: each
+// button goes down when its value becomes true and stays down until a later M
+// reports false. Wheel Up/Down emit one WHEEL tick on a false->true edge.
+// Returns false when nothing changed (or SendInput failed). This is a level
+// passthrough so click-and-drag works: the old 50 ms pulse released the Windows
+// button while the mod's trigger was still held.
 bool ForwardMouseButtons(bool left, bool right, bool middle, bool scroll_up,
                          bool scroll_down, std::string& summary);
+
+// Release any mouse buttons this module is currently holding down (shutdown /
+// session cleanup), regardless of the last M message.
+bool ReleaseForwardedMouse(std::string& summary);
 
 }  // namespace wxr
